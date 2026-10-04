@@ -1,0 +1,80 @@
+#!/bin/sh
+# hda：鸿蒙调试助手的命令行入口。
+#
+#   hda install <hap|url> [选项]          签名并安装到这台电脑
+#   hda install <hap> --target <ip:端口>  经 hdc 安装到其他设备
+#   hda self-install [hap|url]            安装 / 更新鸿蒙调试助手
+#   hda --help
+#
+# bm 只能由终端的 shell 直接调用：经过自签名程序（hda-cli-aarch64）派生的 bm 一律失败。所以
+# hda-cli-aarch64 只负责签名（--keep-signed），bm install 由本脚本执行。bm 把路径交给系统包管理
+# 服务，它看不到终端沙箱，签名包暂存在 ~/Download/hda-cli。
+#
+# 签名配置要包含这台电脑：不知道本机 UDID（终端读不到）时，用账号下全部已登记的设备；本机还没
+# 登记时询问调试端口，经 hdc 取 UDID 并登记后重试。
+#
+# Env: HDA_CLI（hda-cli-aarch64 的路径，默认与本脚本同目录）、HDA_TMPDIR、HDA_HDC_TARGET
+set -u
+
+BIN="${HDA_CLI:-$(dirname "$0")/hda-cli-aarch64}"
+[ -x "$BIN" ] || { printf 'hda: 找不到 %s\n' "$BIN" >&2; exit 1; }
+TMP_DIR="${HDA_TMPDIR:-/data/storage/el2/base/cache/hda}"
+EXIT_NEED_REGISTRATION=3
+
+case "${1:-}" in
+  install | self-install) ;;
+  *) exec "$BIN" "$@" ;;
+esac
+for arg in "$@"; do
+  case "$arg" in
+    --target | --keep-signed) exec "$BIN" "$@" ;;  # 经 hdc 安装，或调用方自己处理签名包
+  esac
+done
+[ -n "${HDA_HDC_TARGET:-}" ] && exec "$BIN" "$@"
+
+stage_dir="$HOME/Download/hda-cli"
+staged="$stage_dir/signed-$$.hap"
+mkdir -p "$stage_dir" || { printf 'hda: 无法创建 %s\n' "$stage_dir" >&2; exit 1; }
+trap 'rm -f "$staged"; rmdir "$stage_dir" 2>/dev/null' EXIT INT TERM
+
+# 询问本机调试端口（管道执行时从终端读）
+ask_port() {
+  (: </dev/tty) 2>/dev/null || return 1
+  echo "" >/dev/tty
+  echo "需要把这台电脑登记到开发者账号（只需一次）：" >/dev/tty
+  echo "  打开 设置 > 系统 > 开发者选项 > 无线调试，记下显示的端口" >/dev/tty
+  printf '请输入调试端口（直接回车取消）: ' >/dev/tty
+  read -r port </dev/tty || port=""
+  [ -n "$port" ]
+}
+
+sign() {
+  "$BIN" "$@" --keep-signed "$staged"
+}
+
+sign "$@"
+status=$?
+if [ "$status" = "$EXIT_NEED_REGISTRATION" ]; then
+  ask_port || exit 1
+  sign "$@" --target "$port" || exit $?
+elif [ "$status" != 0 ]; then
+  exit "$status"
+fi
+
+bm_install() {
+  echo "==> bm install"
+  out=$(bm install -p "$staged" 2>&1)
+  printf '%s\n' "$out"
+  case "$out" in
+    *successfully*) return 0 ;;
+  esac
+  return 1
+}
+
+bm_install && exit 0
+# 不知道本机 UDID 时签名配置按账号设备生成，失败多半是这台电脑还没登记
+if [ ! -s "$TMP_DIR/local-udid" ] && ask_port; then
+  sign "$@" --target "$port" && bm_install && exit 0
+fi
+printf 'hda: bm 安装失败\n' >&2
+exit 1
