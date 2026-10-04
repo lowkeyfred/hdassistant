@@ -62,7 +62,7 @@ export struct LoginSheet {
             SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
               .fontSize(64)
               .fontColor([AppColor.accent])
-            Text('正在自动登录，通常几秒钟完成')
+            Text(this.login.status.length > 0 ? this.login.status : '正在自动登录，通常几秒钟完成')
               .fontSize(FontSize.body1)
               .fontColor(AppColor.textPrimary)
           }

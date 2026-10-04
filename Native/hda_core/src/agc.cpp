@@ -2,6 +2,8 @@
 // Mirrors entry/src/main/ets/services/cloud/HuaweiSigningApiService.ets.
 #include "hda/core.h"
 
+#include <cstdlib>
+
 #include "json_util.h"
 
 namespace hda {
@@ -138,6 +140,38 @@ bool AgcClient::AddCert(const std::string &certName, const std::string &csrPem, 
     if (out.id.empty() || out.certObjectId.empty()) {
         err = "cert add failed: missing id/certObjectId, raw=" + Compact(raw);
         return false;
+    }
+    return true;
+}
+
+bool AgcClient::ListCerts(std::vector<AgcCert> &out, std::string &err, std::string *rawOut)
+{
+    std::string raw;
+    if (!Call("POST", "/api/cps/harmony-cert-manage/v1/cert/list", "application/json", "", raw, err)) {
+        err = "cert list failed: " + err;
+        return false;
+    }
+    if (rawOut != nullptr) {
+        *rawOut = raw;
+    }
+    Json body;
+    ParseJson(raw, body);
+    if (!RetOk(body, err, "cert list", raw)) {
+        return false;
+    }
+    out.clear();
+    auto list = body.find("certList");
+    if (list != body.end() && list->is_array()) {
+        for (const auto &item : *list) {
+            AgcCert cert;
+            cert.id = JsonStr(item, "id");
+            cert.certName = JsonStr(item, "certName");
+            cert.certObjectId = JsonStr(item, "certObjectId");
+            cert.certType = atoi(JsonStr(item, "certType").c_str());
+            cert.createTime = atoll(JsonStr(item, "createTime").c_str());
+            cert.expireTime = atoll(JsonStr(item, "expireTime").c_str());
+            out.push_back(cert);
+        }
     }
     return true;
 }

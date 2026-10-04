@@ -8,7 +8,7 @@
 - **概览**：型号、系统版本、存储与内存、屏幕预览，重启 / 关机。
 - **应用**：应用列表与详情（版本、权限说明、签名类型、运行状态），启动、停止、清缓存、卸载；调试应用可浏览、导出、导入沙箱数据。
 - **文件 / 日志 / 截图**：设备文件浏览与收发，hilog 实时查看与导出，截图。
-- **安装 HAP**：双击 `.hap` 即可签名安装到本机，或安装到所选设备。签名材料用华为开发者账号自动申请调试证书与 Profile，并在本地复用。
+- **安装 HAP**：双击 `.hap` 即可签名安装到本机，或安装到所选设备；安装前列出权限与携带的 hnp（命令行工具）。签名材料用华为开发者账号自动申请调试证书与 Profile，并在本地复用；签名页可管理云端证书与已登记设备。
 - **托盘**：显示 hdc 状态，选择双击 `.hap` 时的安装目标。
 
 ## 系统要求
@@ -31,9 +31,9 @@ wget -O - "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/install.
 
 ## 命令行工具 `hda`
 
-`hda` 为任意 HAP 签名并安装。鸿蒙调试助手在运行（包括最小化到托盘）时，`hda` 直接使用应用里的签名材料，不需要再登录。
+`hda` 为任意 HAP 签名并安装。安装鸿蒙调试助手后，`hda` 随应用以 hnp 形式安装到 `/data/service/hnp/bin`，终端里直接可用。鸿蒙调试助手在运行（包括最小化到托盘）时，`hda` 使用应用里的签名材料与本机 UDID，不需要再登录。
 
-获取（`hda` 是入口脚本，`hda-cli-aarch64` 是它调用的程序，两者放在同一目录）：
+单独获取（`hda` 是入口脚本，`hda-cli-aarch64` 是它调用的程序，两者放在同一目录）：
 
 ```sh
 mkdir -p ~/hda && cd ~/hda
@@ -45,10 +45,11 @@ chmod 755 hda hda-cli-aarch64
 用法：
 
 ```sh
-./hda install <hap|url>                    # 签名并安装到这台电脑
-./hda install <hap> --target <ip:端口>     # 经 hdc 安装到其他设备
-./hda install <hap> --account              # 不用应用的签名材料，登录账号并用临时证书签名（可换账号）
-./hda install <hap> --keep-signed <path>   # 只签名，签名包保存到 path
+hda install <hap|url>                      # 签名并安装到这台电脑
+hda install <hap> --target <ip:端口>       # 经 hdc 安装到其他设备
+hda install <hap> --account                # 不用应用的签名材料，登录账号并用临时证书签名（可换账号）
+hda install <hap> --keep-signed <path>     # 只签名，签名包保存到 path
+hda certs [--delete <id|debug>]            # 列出 / 删除账号的云端证书（调试证书有数量上限）
 ```
 
 其他选项：`--udid <udid>`（为指定设备签名）、`--acl <权限>`（额外加入 ACL）、`--no-browser`、`-v`。
@@ -57,13 +58,16 @@ chmod 755 hda hda-cli-aarch64
 
 ## 从源码构建
 
-需要 HarmonyOS 电脑上的 DevEco 命令行工具（含 OpenHarmony NDK、hvigor）以及 `perl`、`make`。
+需要 HarmonyOS 电脑上的 DevEco 命令行工具（含 OpenHarmony NDK、hvigor）以及 `perl`、`make`、`python3`。
 
 ```sh
 scripts/build-openssl.sh   # 一次：生成 Native/third_party/openssl 下的静态库与头文件
-hvigorw assembleHap --mode module -p product=default   # 构建 HAP（未签名）
-scripts/build-hda-cli.sh   # 构建命令行工具，产物在 build/hda-cli/dist
+scripts/build-hda-cli.sh   # 构建命令行工具（HAP 里的 hnp 要用到），产物在 build/hda-cli
+hvigorw assembleHap --mode module -p product=default   # 构建 HAP（未签名，自动注入 hnp/arm64-v8a/hda.hnp）
+HDA_HAP=entry/build/default/outputs/default/entry-default-unsigned.hap scripts/build-hda-cli.sh   # 整理发布文件到 build/hda-cli/dist
 ```
+
+`build-openssl.sh` 会关掉 OpenSSL 的 SVE 检测：HarmonyOS 电脑上它会误判 CPU 支持 SVE，执行时非法指令崩溃。
 
 构建出的 HAP 未签名，用 `build/hda-cli/dist/hda install entry/build/default/outputs/default/entry-default-unsigned.hap` 签名安装。
 

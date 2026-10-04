@@ -68,6 +68,8 @@ struct Options {
     bool useAccount = false;
     /** 为指定设备签名（例如经 USB 连接、没有 ip:port 的设备）；与 --target 二选一 */
     std::string udid;
+    /** certs --delete：证书 id，或 debug（全部调试证书） */
+    std::string certDelete;
 };
 
 void PrintUsage()
@@ -76,6 +78,7 @@ void PrintUsage()
            "用法:\n"
            "  hda self-install [hap|url] [选项] 安装鸿蒙调试助手 (默认从 GitCode 下载)\n"
            "  hda install <hap|url> [选项]     签名并安装任意 HAP\n"
+           "  hda certs [--delete <id|debug>] 列出 / 删除开发者账号的云端证书（调试证书有数量上限）\n"
            "  hda version\n\n"
            "选项:\n"
            "  --target <port|ip:port> 经 hdc 安装：远程设备 ip:port，或本机调试端口（首次登记本机用；也读 HDA_HDC_TARGET）\n"
@@ -122,6 +125,10 @@ bool ParseArgs(int argc, char **argv, Options &opts)
             }
         } else if (arg == "--sha256") {
             if (!next(opts.sha256)) {
+                return false;
+            }
+        } else if (arg == "--delete") {
+            if (!next(opts.certDelete)) {
                 return false;
             }
         } else if (arg == "--udid") {
@@ -404,10 +411,8 @@ bool Base64Decode(const std::string &in, std::string &out)
 
 enum class AppResult { OK, UNREACHABLE, FAILED };
 
-// 向鸿蒙调试助手要签名材料（账号级调试密钥 + 证书 + 该包的 profile），文件写到 work 下。
-// udid 为空表示本机（应用自己知道本机 UDID）。
-AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::string> &acl, const std::string &udid,
-                       const std::string &deviceName, const std::string &work, AppMaterial &m, std::string &err)
+// 向鸿蒙调试助手发一行 JSON 请求、读一行 JSON 回复。应用没在运行时返回 UNREACHABLE。
+AppResult AppCall(const nlohmann::json &request, nlohmann::json &resp, std::string &err)
 {
     const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
@@ -425,12 +430,6 @@ AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::str
     timeval tv {};
     tv.tv_sec = kAppBridgeTimeoutSec;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    nlohmann::json request = {{"op", "material"}, {"bundleName", bundleName}, {"acl", acl}};
-    if (!udid.empty()) {
-        request["udid"] = udid;
-        request["deviceName"] = deviceName;
-    }
     const std::string line = request.dump() + "\n";
     size_t sent = 0;
     while (sent < line.size()) {
@@ -455,7 +454,7 @@ AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::str
         reply.append(buf, static_cast<size_t>(n));
     }
     close(fd);
-    const nlohmann::json resp = nlohmann::json::parse(reply.substr(0, reply.find('\n')), nullptr, false);
+    resp = nlohmann::json::parse(reply.substr(0, reply.find('\n')), nullptr, false);
     if (resp.is_discarded() || !resp.is_object()) {
         err = reply.empty() ? "鸿蒙调试助手没有响应" : "鸿蒙调试助手返回了无法识别的内容";
         return AppResult::FAILED;
@@ -463,6 +462,36 @@ AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::str
     if (!resp.value("ok", false)) {
         err = resp.value("error", std::string("未知错误"));
         return AppResult::FAILED;
+    }
+    return AppResult::OK;
+}
+
+// 本机 UDID 与设备名：终端读不到（bm get --udid 要系统权限），由鸿蒙调试助手提供
+AppResult FetchLocalDevice(std::string &udid, std::string &deviceName, std::string &err)
+{
+    nlohmann::json resp;
+    const AppResult result = AppCall({{"op", "device"}}, resp, err);
+    if (result == AppResult::OK) {
+        udid = resp.value("udid", std::string());
+        deviceName = resp.value("deviceName", std::string());
+    }
+    return result;
+}
+
+// 向鸿蒙调试助手要签名材料（账号级调试密钥 + 证书 + 该包的 profile），文件写到 work 下。
+// udid 为空表示本机（应用自己知道本机 UDID）。
+AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::string> &acl, const std::string &udid,
+                       const std::string &deviceName, const std::string &work, AppMaterial &m, std::string &err)
+{
+    nlohmann::json request = {{"op", "material"}, {"bundleName", bundleName}, {"acl", acl}};
+    if (!udid.empty()) {
+        request["udid"] = udid;
+        request["deviceName"] = deviceName;
+    }
+    nlohmann::json resp;
+    const AppResult result = AppCall(request, resp, err);
+    if (result != AppResult::OK) {
+        return result;
     }
     m.nickName = resp.value("nickName", std::string());
     m.keyAlias = resp.value("keyAlias", std::string());
@@ -743,6 +772,74 @@ int RunShell(int argc, char **argv)
     return rc;
 }
 
+std::string FormatDate(long long ms)
+{
+    if (ms <= 0) {
+        return "-";
+    }
+    const time_t t = static_cast<time_t>(ms / 1000);
+    struct tm tmv {};
+    localtime_r(&t, &tmv);
+    char buf[32];
+    strftime(buf, sizeof(buf), "%Y-%m-%d", &tmv);
+    return buf;
+}
+
+// `hda certs [--delete <id|debug>]`：云端证书管理。调试证书数量有上限，中断的安装可能留下临时证书。
+int RunCerts(const Options &opts)
+{
+    hda::DevEcoSession session;
+    std::string err;
+    if (!ReuseSession(session)) {
+        hda::LoginOptions login;
+        login.openLoginUrl = [&](const std::string &url) {
+            LogInfo("登录链接: " + url);
+            if (!opts.noBrowser) {
+                std::string ignored;
+                RunProgram({"/system/bin/aa", "start", "-A", "ohos.want.action.viewData", "-e",
+                            "entity.system.browsable", "-U", url}, ignored, err);
+            }
+            LogInfo("等待浏览器回调... (也可以粘贴 tempToken 后回车)");
+        };
+        if (!hda::DevEcoLogin(login, session, err)) {
+            return Fail("登录失败: " + err);
+        }
+        SaveSession(session);
+    }
+    hda::AgcClient agc(session);
+    std::vector<hda::AgcCert> certs;
+    if (!agc.ListCerts(certs, err)) {
+        return Fail(err);
+    }
+    if (opts.certDelete.empty()) {
+        printf("%s 的证书（%zu）:\n", session.nickName.c_str(), certs.size());
+        for (const auto &cert : certs) {
+            printf("  %s  %s  %-24s 创建 %s  到期 %s\n", cert.id.c_str(), cert.certType == 1 ? "调试" : "发布",
+                   cert.certName.c_str(), FormatDate(cert.createTime).c_str(), FormatDate(cert.expireTime).c_str());
+        }
+        return 0;
+    }
+    int failed = 0;
+    int deleted = 0;
+    for (const auto &cert : certs) {
+        const bool match = opts.certDelete == "debug" ? cert.certType == 1 : cert.id == opts.certDelete;
+        if (!match) {
+            continue;
+        }
+        if (agc.DeleteCert(cert.id, err)) {
+            LogInfo("已删除 " + cert.id + " " + cert.certName);
+            deleted++;
+        } else {
+            LogInfo("删除 " + cert.id + " 失败: " + err);
+            failed++;
+        }
+    }
+    if (deleted == 0 && failed == 0) {
+        return Fail("没有匹配的证书: " + opts.certDelete);
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 int RunInstall(const Options &opts, bool selfInstall)
 {
     InstallSession session;
@@ -814,14 +911,30 @@ int RunInstall(const Options &opts, bool selfInstall)
         }
     } else {
         LogInfo("[2] 本机信息");
-        if (hda::ReadFile(LocalUdidPath(), out, err)) {
-            udid = FindUdid(out);
+        // 本机 UDID 统一由鸿蒙调试助手提供；应用没在运行时才用上次记下的，再不行按账号设备签名
+        std::string appErr;
+        std::string appName;
+        const AppResult device = FetchLocalDevice(udid, appName, appErr);
+        if (device == AppResult::OK && !FindUdid(udid).empty()) {
+            udid = FindUdid(udid);
+            model = appName;
+            std::string ignored;
+            hda::WriteFile(LocalUdidPath(), udid, ignored);
+            LogInfo("  本机 UDID 来自鸿蒙调试助手");
+        } else {
+            udid.clear();
+            if (device == AppResult::FAILED) {
+                LogInfo("  " + appErr);
+            }
+            if (hda::ReadFile(LocalUdidPath(), out, err)) {
+                udid = FindUdid(out);
+            }
         }
-        if (RunProgram({"/system/bin/param", "get", "const.product.model"}, out, err)) {
+        if (model.empty() && RunProgram({"/system/bin/param", "get", "const.product.model"}, out, err)) {
             model = LastLine(out);
         }
         if (udid.empty()) {
-            LogInfo("  不知道本机 UDID（终端的 bm 读不到）：签名配置包含账号下全部已登记的设备");
+            LogInfo("  不知道本机 UDID（鸿蒙调试助手未运行）：签名配置包含账号下全部已登记的设备");
         }
     }
     if (model.empty() || model.find(' ') != std::string::npos || model.find("fail") != std::string::npos) {
@@ -1023,6 +1136,9 @@ int main(int argc, char **argv)
     if (opts.command.empty() || opts.command == "help") {
         PrintUsage();
         return opts.command.empty() ? 2 : 0;
+    }
+    if (opts.command == "certs") {
+        return RunCerts(opts);
     }
     if (opts.command == "version") {
         printf("hda %s\n", HDA_CLI_VERSION);

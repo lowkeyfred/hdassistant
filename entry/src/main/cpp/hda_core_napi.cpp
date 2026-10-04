@@ -170,6 +170,19 @@ bool RunAgc(const hda::DevEcoSession &session, const std::string &op, const Json
         result = Json{{"id", cert.id}, {"certName", cert.certName}, {"certObjectId", cert.certObjectId}}.dump();
         return true;
     }
+    if (op == "listCerts") {
+        std::vector<hda::AgcCert> certs;
+        if (!agc.ListCerts(certs, err)) {
+            return false;
+        }
+        Json list = Json::array();
+        for (const auto &c : certs) {
+            list.push_back(Json{{"id", c.id}, {"certName", c.certName}, {"certType", c.certType},
+                                {"createTime", c.createTime}, {"expireTime", c.expireTime}});
+        }
+        result = list.dump();
+        return true;
+    }
     if (op == "deleteCert") {
         if (!agc.DeleteCert(hda::JsonStr(args, "certId"), err)) {
             return false;
@@ -198,7 +211,7 @@ bool RunAgc(const hda::DevEcoSession &session, const std::string &op, const Json
     return false;
 }
 
-// coreHapMetaAsync(hapPath, iconDir) -> {bundleName, versionName, versionCode, minApiVersion, targetApiVersion, mainElement,
+// coreHapMetaAsync(hapPath, iconDir) -> {hnp: [{package, type, size, name, version, links, files}], bundleName, versionName, versionCode, minApiVersion, targetApiVersion, mainElement,
 //   permissions[], acl[], label, icon, foreground, background}; iconDir "" skips label / icon.
 napi_value HapMetaAsync(napi_env env, napi_callback_info info)
 {
@@ -228,7 +241,17 @@ napi_value HapMetaAsync(napi_env env, napi_callback_info info)
         if (!iconDir.empty()) {
             hda::ReadHapAppInfo(path, iconDir, app, ignored);
         }
-        result = Json{{"bundleName", meta.bundleName}, {"versionName", meta.versionName},
+        Json hnp = Json::array();
+        for (const auto &pkg : meta.hnpPackages) {
+            Json files = Json::array();
+            for (const auto &file : pkg.files) {
+                files.push_back(Json{{"path", file.path}, {"size", file.size}, {"mode", file.mode}});
+            }
+            hnp.push_back(Json{{"package", pkg.package}, {"type", pkg.type}, {"size", pkg.size},
+                               {"name", pkg.name}, {"version", pkg.version}, {"links", pkg.links},
+                               {"files", files}});
+        }
+        result = Json{{"hnp", hnp}, {"bundleName", meta.bundleName}, {"versionName", meta.versionName},
                       {"versionCode", meta.versionCode}, {"minApiVersion", meta.minApiVersion},
                       {"targetApiVersion", meta.targetApiVersion}, {"mainElement", meta.mainElement},
                       {"permissions", meta.requestPermissions},

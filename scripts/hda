@@ -16,7 +16,9 @@
 # Env: HDA_CLI（hda-cli-aarch64 的路径，默认与本脚本同目录）、HDA_TMPDIR、HDA_HDC_TARGET
 set -u
 
-BIN="${HDA_CLI:-$(dirname "$0")/hda-cli-aarch64}"
+# 随 HAP 安装时，终端 PATH 里的 /data/service/hnp/bin/hda 是指向 hnp 安装目录的软链接
+SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
+BIN="${HDA_CLI:-$(dirname "$SELF")/hda-cli-aarch64}"
 [ -x "$BIN" ] || { printf 'hda: 找不到 %s\n' "$BIN" >&2; exit 1; }
 TMP_DIR="${HDA_TMPDIR:-/data/storage/el2/base/cache/hda}"
 EXIT_NEED_REGISTRATION=3

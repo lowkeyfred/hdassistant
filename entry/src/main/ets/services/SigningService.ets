@@ -90,6 +90,23 @@ export interface MaterialStatus {
   profileExpiresAt: number;
 }
 
+/** 云端（AGC）证书 */
+export interface CloudCert {
+  id: string;
+  certName: string;
+  /** 1 调试，2 发布 */
+  certType: number;
+  createTime: number;
+  expireTime: number;
+}
+
+/** 云端登记的设备（调试 profile 只能装到这些设备上） */
+export interface CloudDevice {
+  id: string;
+  deviceName: string;
+  udid: string;
+}
+
 export interface CertSummary {
   certId: string;
   certName: string;
@@ -263,6 +280,35 @@ export class SigningService {
     const dir: string = `${filesDir}/signing/${userId}/profiles`;
     JsonFile.remove(`${dir}/${bundleName}.json`);
     JsonFile.remove(`${dir}/${bundleName}.p7b`);
+  }
+
+  // ---- 云端签名管理 ----
+
+  static async listCloudCerts(session: DevEcoSession): Promise<CloudCert[]> {
+    const certs: CloudCert[] = await AccountService.agc<CloudCert[]>(session, 'listCerts', {});
+    return certs.sort((a: CloudCert, b: CloudCert) => b.createTime - a.createTime);
+  }
+
+  static async listCloudDevices(session: DevEcoSession): Promise<CloudDevice[]> {
+    return AccountService.agc<CloudDevice[]>(session, 'listDevices', {});
+  }
+
+  /**
+   * 删除云端证书（调试证书有数量上限，中断的安装可能留下临时证书）。
+   * 删的是本机正在用的那张时，本地密钥、证书和所有签名配置一起清掉，下次安装自动重新申请。
+   */
+  static async deleteCloudCert(filesDir: string, session: DevEcoSession, certId: string): Promise<void> {
+    await AccountService.agc<Object>(session, 'deleteCert', { certId: certId });
+    const dir: string = `${filesDir}/signing/${session.userId}`;
+    const local: CertRecord | undefined = JsonFile.read<CertRecord>(`${dir}/cert.json`);
+    if (local !== undefined && local.certId === certId) {
+      JsonFile.remove(`${dir}/cert.json`);
+      JsonFile.remove(`${dir}/key.p12`);
+      JsonFile.remove(`${dir}/cert.cer`);
+      SigningService.listProfiles(filesDir, session.userId).forEach((profile: ProfileSummary) => {
+        SigningService.deleteProfile(filesDir, session.userId, profile.bundleName);
+      });
+    }
   }
 
   /** 重新申请调试证书（删除云端旧证书）；所有应用的签名配置随之失效，安装时自动重新申请 */

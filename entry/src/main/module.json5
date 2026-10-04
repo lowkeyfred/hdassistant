@@ -9,6 +9,13 @@
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
+    // 命令行工具 hda（scripts/pack-hnp.py 在构建时注入 hnp/arm64-v8a/hda.hnp），安装后终端可直接使用
+    "hnpPackages": [
+      {
+        "package": "hda.hnp",
+        "type": "public"
+      }
+    ],
     "requestPermissions": [
       {
         "name": "ohos.permission.INTERNET"

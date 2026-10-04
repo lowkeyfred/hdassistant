@@ -25,6 +25,9 @@ interface PageProbe {
   url: string;
 }
 
+/** 到达回调页后多久还没拿到令牌就提示重试 */
+const CALLBACK_TIMEOUT_MS: number = 15000;
+
 /** 识别当前页面：callback / password / verify / authorize / loading / other */
 const PROBE_SCRIPT: string = `(function() {
   var visible = function(el) {
@@ -236,6 +239,13 @@ export class LoginController implements LoginPresenter {
       this.lastKind = key;
       this.lastChangeAt = Date.now();
     }
+    // 回调页（127.0.0.1）是空白页：不论是否交给了用户，都换成「正在获取令牌」，令牌到手后面板自动关闭
+    if (probe.kind === 'callback') {
+      this.phase = LoginPhase.AUTO;
+      this.status = Date.now() - this.lastChangeAt > CALLBACK_TIMEOUT_MS ?
+        '没有收到登录结果，请取消后重新登录' : '登录成功，正在获取令牌…';
+      return;
+    }
     if (this.phase !== LoginPhase.AUTO) {
       return;  // 交给用户的阶段不再自动操作
     }
@@ -266,9 +276,6 @@ export class LoginController implements LoginPresenter {
           this.phase = LoginPhase.WEB;
           this.status = '请在网页中确认授权（只需一次）';
         }
-        return;
-      case 'callback':
-        this.status = '登录成功，正在获取令牌…';
         return;
       default:
         if (Date.now() - this.lastChangeAt > STALL_MS) {

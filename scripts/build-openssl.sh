@@ -51,8 +51,18 @@ SRC="$WORK/openssl-$VERSION"
 rm -rf "$SRC"
 tar -xzf "$TARBALL" -C "$WORK"
 
-echo "==> 编译 libcrypto.a / libssl.a"
 cd "$SRC"
+# HarmonyOS PC 上 OpenSSL 会判定 CPU 支持 SVE（musl 下走 SIGILL 探测，探测指令能执行；AT_HWCAP 也是
+# 0xffffffff），但 SVE 汇编实际执行时 SIGILL（ChaCha20_ctr32_sve）。去掉两条路径里的 SVE / SVE2 检测，
+# 其余硬件加速（NEON、AES、SHA）照常。
+sed -e 's/OPENSSL_armcap_P |= ARMV8_SVE;/(void)0; \/\* HDA: SVE disabled \*\//' \
+    -e 's/OPENSSL_armcap_P |= ARMV8_SVE2;/(void)0; \/\* HDA: SVE2 disabled \*\//' \
+    -e 's/OPENSSL_armcap_P |= arm_probe_for(_armv8_sve_probe, ARMV8_SVE);/(void)0; \/\* HDA: SVE disabled \*\//' \
+    -e 's/OPENSSL_armcap_P |= arm_probe_for(_armv8_sve2_probe, ARMV8_SVE2);/(void)0; \/\* HDA: SVE2 disabled \*\//' \
+    crypto/armcap.c > crypto/armcap.c.hda && mv -f crypto/armcap.c.hda crypto/armcap.c
+[ "$(grep -c "HDA: SVE" crypto/armcap.c)" = 4 ] || die "未能修改 crypto/armcap.c"
+
+echo "==> 编译 libcrypto.a / libssl.a"
 ./Configure linux-aarch64 no-shared no-tests no-docs no-apps -D__OHOS__ \
   CC="$LLVM/aarch64-unknown-linux-ohos-clang" AR="$LLVM/llvm-ar" RANLIB="$LLVM/llvm-ranlib" >/dev/null
 make -j"${JOBS:-4}" build_libs >/dev/null

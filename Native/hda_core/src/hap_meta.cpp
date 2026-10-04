@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <map>
+
+#include <zlib.h>
 
 #include "json_util.h"
 #include "unzip.h"
@@ -14,7 +17,8 @@ namespace {
 
 const size_t kMaxModuleJsonBytes = 4u * 1024u * 1024u;
 
-bool ReadZipEntry(const std::string &zipPath, const char *entry, std::string &out, std::string &err)
+bool ReadZipEntry(const std::string &zipPath, const char *entry, std::string &out, std::string &err,
+                  size_t limit = kMaxModuleJsonBytes)
 {
     unzFile zip = unzOpen(zipPath.c_str());
     if (zip == nullptr) {
@@ -32,7 +36,7 @@ bool ReadZipEntry(const std::string &zipPath, const char *entry, std::string &ou
         int n = 0;
         while ((n = unzReadCurrentFile(zip, buf, sizeof(buf))) > 0) {
             out.append(buf, static_cast<size_t>(n));
-            if (out.size() > kMaxModuleJsonBytes) {
+            if (out.size() > limit) {
                 break;
             }
         }
@@ -400,6 +404,148 @@ bool ReadHapAppInfo(const std::string &hapPath, const std::string &outDir, HapAp
     return true;
 }
 
+// ---- .hnp（一个 zip）：在内存里读中央目录，hnp.json 用 zlib 解压 ----
+
+const size_t kMaxHnpBytes = 512u * 1024u * 1024u;
+
+uint32_t Le32(const std::string &d, size_t off)
+{
+    return static_cast<uint32_t>(static_cast<unsigned char>(d[off])) |
+           static_cast<uint32_t>(static_cast<unsigned char>(d[off + 1])) << 8 |
+           static_cast<uint32_t>(static_cast<unsigned char>(d[off + 2])) << 16 |
+           static_cast<uint32_t>(static_cast<unsigned char>(d[off + 3])) << 24;
+}
+
+uint16_t Le16(const std::string &d, size_t off)
+{
+    return static_cast<uint16_t>(static_cast<unsigned char>(d[off]) |
+                                 static_cast<unsigned char>(d[off + 1]) << 8);
+}
+
+bool InflateRaw(const std::string &in, size_t outSize, std::string &out)
+{
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+        return false;
+    }
+    out.assign(outSize, '\0');
+    zs.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(in.data()));
+    zs.avail_in = static_cast<uInt>(in.size());
+    zs.next_out = reinterpret_cast<Bytef *>(&out[0]);
+    zs.avail_out = static_cast<uInt>(outSize);
+    const int rc = inflate(&zs, Z_FINISH);
+    inflateEnd(&zs);
+    return rc == Z_STREAM_END;
+}
+
+void ParseHnp(const std::string &data, HnpPackage &pkg)
+{
+    // End of central directory: the last 0x06054b50 within the trailing 64 KiB
+    if (data.size() < 22) {
+        return;
+    }
+    size_t eocd = std::string::npos;
+    const size_t floor = data.size() > 65557 ? data.size() - 65557 : 0;
+    for (size_t i = data.size() - 22 + 1; i-- > floor;) {
+        if (Le32(data, i) == 0x06054b50) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd == std::string::npos) {
+        return;
+    }
+    const uint16_t count = Le16(data, eocd + 10);
+    size_t off = Le32(data, eocd + 16);
+    std::string rootPrefix;
+    std::string configJson;
+    for (uint16_t i = 0; i < count && off + 46 <= data.size() && Le32(data, off) == 0x02014b50; i++) {
+        const uint16_t method = Le16(data, off + 10);
+        const uint32_t compSize = Le32(data, off + 20);
+        const uint32_t size = Le32(data, off + 24);
+        const uint16_t nameLen = Le16(data, off + 28);
+        const uint16_t extraLen = Le16(data, off + 30);
+        const uint16_t commentLen = Le16(data, off + 32);
+        const uint32_t attr = Le32(data, off + 38);
+        const uint32_t localOff = Le32(data, off + 42);
+        if (off + 46 + nameLen > data.size()) {
+            break;
+        }
+        const std::string name = data.substr(off + 46, nameLen);
+        off += 46u + nameLen + extraLen + commentLen;
+        // 安装时去掉第一级目录（<name>_<version>/）
+        const size_t slash = name.find('/');
+        if (slash == std::string::npos || slash + 1 >= name.size() || name.back() == '/') {
+            continue;
+        }
+        if (rootPrefix.empty()) {
+            rootPrefix = name.substr(0, slash + 1);
+        }
+        HnpFile file;
+        file.path = name.substr(slash + 1);
+        file.size = size;
+        file.mode = (attr >> 16) & 0777;
+        pkg.files.push_back(file);
+        if (file.path == "hnp.json" && size < 1024 * 1024 && localOff + 30 <= data.size() &&
+            Le32(data, localOff) == 0x04034b50) {
+            const size_t start = localOff + 30u + Le16(data, localOff + 26) + Le16(data, localOff + 28);
+            if (start + compSize <= data.size()) {
+                const std::string raw = data.substr(start, compSize);
+                if (method == 0) {
+                    configJson = raw;
+                } else if (method == 8) {
+                    InflateRaw(raw, size, configJson);
+                }
+            }
+        }
+    }
+    Json config;
+    if (!configJson.empty() && ParseJson(configJson, config) && config.is_object()) {
+        pkg.name = JsonStr(config, "name");
+        pkg.version = JsonStr(config, "version");
+        auto install = config.find("install");
+        auto links = install != config.end() && install->is_object() ? install->find("links") : config.end();
+        if (install != config.end() && install->is_object() && links != install->end() && links->is_array()) {
+            for (const auto &link : *links) {
+                const std::string target = JsonStr(link, "target");
+                if (!target.empty()) {
+                    pkg.links.push_back(target + " -> " + JsonStr(link, "source"));
+                }
+            }
+        }
+    }
+}
+
+void ReadHnpPackages(const std::string &hapPath, const Json &module, std::vector<HnpPackage> &out)
+{
+    out.clear();
+    auto list = module.find("hnpPackages");
+    if (list == module.end() || !list->is_array()) {
+        return;
+    }
+    for (const auto &item : *list) {
+        HnpPackage pkg;
+        pkg.package = JsonStr(item, "package");
+        pkg.type = JsonStr(item, "type");
+        if (pkg.package.empty()) {
+            continue;
+        }
+        std::string data;
+        std::string ignored;
+        for (const char *abi : {"arm64-v8a", "x86_64"}) {
+            const std::string entry = std::string("hnp/") + abi + "/" + pkg.package;
+            if (ReadZipEntry(hapPath, entry.c_str(), data, ignored, kMaxHnpBytes)) {
+                break;
+            }
+            data.clear();
+        }
+        pkg.size = static_cast<long long>(data.size());
+        ParseHnp(data, pkg);
+        out.push_back(pkg);
+    }
+}
+
 bool ReadHapMeta(const std::string &hapPath, HapMeta &meta, std::string &err)
 {
     std::string text;
@@ -423,6 +569,7 @@ bool ReadHapMeta(const std::string &hapPath, HapMeta &meta, std::string &err)
     auto module = root.find("module");
     if (module != root.end() && module->is_object()) {
         meta.mainElement = JsonStr(*module, "mainElement");
+        ReadHnpPackages(hapPath, *module, meta.hnpPackages);
         auto perms = module->find("requestPermissions");
         if (perms != module->end() && perms->is_array()) {
             for (const auto &item : *perms) {

@@ -26,6 +26,9 @@ NINJA="$NDK/build-tools/cmake/bin/ninja"
   -DCMAKE_BUILD_TYPE=Release
 "$CMAKE" --build "$BUILD_DIR" -j"${JOBS:-4}"
 
+# 随 HAP 分发的 hnp 里用的副本：只裁剪，不自签名（HAP 签名时统一做代码签名）
+"$NDK/llvm/bin/llvm-strip" --strip-unneeded -o "$BUILD_DIR/hda-cli-hnp" "$BUILD_DIR/hda"
+
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 OUT="$DIST_DIR/hda-cli-aarch64"

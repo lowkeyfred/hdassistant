@@ -7,6 +7,7 @@ import { AccountService, DevEcoSession, LoginPresenter } from './AccountService'
 import { HdcService } from './HdcService';
 import { LocalShell, ShellResult } from './LocalShell';
 import { SigningMaterial, SigningService, TargetDevice } from './SigningService';
+import { TrayDevice, TrayState } from './TrayState';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'InstallService';
@@ -14,8 +15,32 @@ const SELF_BUNDLE: string = 'com.hdassistant.app';
 const TOYBOX: string = '/system/bin/toybox';
 const BM_INSTALL_TIMEOUT_MS: number = 300000;
 
+/** hnp 包里的一个文件（已去掉第一级 <名字>_<版本>/ 目录） */
+export interface HnpFileInfo {
+  path: string;
+  size: number;
+  /** unix 权限位，如 0o755 */
+  mode: number;
+}
+
+/** HAP 携带的 Native 软件包（hnp/<abi>/<package>） */
+export interface HnpPackageInfo {
+  package: string;
+  /** public：命令装到 /data/service/hnp/bin，终端可直接使用；private：仅本应用使用 */
+  type: string;
+  /** .hnp 压缩包大小；HAP 里缺失时为 0 */
+  size: number;
+  name: string;
+  version: string;
+  /** 「命令 -> 源文件」 */
+  links: string[];
+  files: HnpFileInfo[];
+}
+
 /** coreHapMetaAsync 的结果 */
 export interface HapMeta {
+  /** 携带的 Native 软件包 */
+  hnp: HnpPackageInfo[];
   bundleName: string;
   versionName: string;
   versionCode: number;
@@ -170,14 +195,26 @@ export class InstallService {
     }
   }
 
-  /** 本机 UDID 与设备名：读到后永久缓存；拿不到返回 undefined */
-  static async localDevice(filesDir: string, localTarget: string): Promise<TargetDevice | undefined> {
+  /**
+   * 本机 UDID 与设备名：读到后永久缓存；拿不到返回 undefined。
+   * 应用读不到本机 UDID（bm get --udid 要系统权限）时，用主窗口连接的本机：概览里已有的 UDID，
+   * 或经它的 hdc 连接再取一次（安装器、CLI 通道与主窗口不同进程，靠 tray-state.json 共享）。
+   */
+  static async localDevice(filesDir: string, localTarget: string = ''): Promise<TargetDevice | undefined> {
     const recordPath: string = `${filesDir}/local-device.json`;
     const saved: LocalDeviceRecord | undefined = JsonFile.read<LocalDeviceRecord>(recordPath);
     if (saved !== undefined && saved.udid.length > 0) {
       return saved;
     }
-    let udid: string = InstallService.findUdid((await LocalShell.bm(['get', '--udid'])).output);
+    const local: TrayDevice | undefined = TrayState.read(filesDir)?.devices.find((device: TrayDevice) =>
+      device.id.startsWith('127.0.0.1:'));
+    if (localTarget.length === 0 && local !== undefined && local.state === 'connected') {
+      localTarget = local.target;
+    }
+    let udid: string = local?.udid ?? '';
+    if (udid.length === 0) {
+      udid = InstallService.findUdid((await LocalShell.bm(['get', '--udid'])).output);
+    }
     if (udid.length === 0 && localTarget.length > 0) {
       try {
         udid = InstallService.findUdid(await HdcService.getInstance().shell(localTarget, 'bm get --udid'));

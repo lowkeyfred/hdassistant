@@ -6,7 +6,6 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AccountService, DevEcoSession } from './AccountService';
 import { InstallService } from './InstallService';
 import { KEY_ALIAS, SigningMaterial, SigningService, TargetDevice } from './SigningService';
-import { TrayDevice, TrayState, TrayStateFile } from './TrayState';
 
 /** 终端 CLI 连接的端口（hdc server 用 18720） */
 export const CLI_BRIDGE_PORT: number = 18721;
@@ -28,6 +27,9 @@ interface BridgeRequest {
 interface BridgeResponse {
   ok: boolean;
   error?: string;
+  /** op=device：本机 UDID 与登记用的设备名 */
+  udid?: string;
+  deviceName?: string;
   nickName?: string;
   keyAlias?: string;
   password?: string;
@@ -41,9 +43,11 @@ interface BridgeResponse {
  * 终端 CLI 通道：主进程（窗口或托盘）监听 127.0.0.1:CLI_BRIDGE_PORT，CLI 用它取签名材料，
  * 不必自己登录。终端与应用沙箱互不可见，回环 TCP 是两边都能用的通道。
  *
- * 协议：一行 JSON 请求 `{"op":"material","bundleName":…,"acl":[…],"udid"?,"deviceName"?}`，
- * 回一行 JSON：账号级调试密钥（p12）、证书与该包的 profile（同应用内安装用的那套，按需申请或复用）。
- * 只提供这一个操作：不发登录会话，也不读其他文件。
+ * 协议：一行 JSON 请求，回一行 JSON：
+ * - `{"op":"device"}`：本机 UDID 与设备名（CLI 安装到本机时用，终端自己读不到）；
+ * - `{"op":"material","bundleName":…,"acl":[…],"udid"?,"deviceName"?}`：账号级调试密钥（p12）、证书与该包的
+ *   profile（同应用内安装用的那套，按需申请或复用）。
+ * 不发登录会话，也不读其他文件。
  */
 export class CliBridge {
   private static instance: CliBridge | null = null;
@@ -108,6 +112,12 @@ export class CliBridge {
   private async handle(line: string): Promise<BridgeResponse> {
     try {
       const request: BridgeRequest = JSON.parse(line) as BridgeRequest;
+      if (request.op === 'device') {
+        const local: TargetDevice | undefined = await InstallService.localDevice(this.filesDir);
+        return local === undefined ?
+          { ok: false, error: '鸿蒙调试助手还不知道本机 UDID：请在应用里连接本机（输入调试端口）一次' } :
+          { ok: true, udid: local.udid, deviceName: local.name };
+      }
       if (request.op !== 'material') {
         return { ok: false, error: `不支持的请求：${request.op ?? ''}` };
       }
@@ -145,7 +155,7 @@ export class CliBridge {
     }
   }
 
-  /** 请求里带 UDID 就用它（远程设备）；否则本机：本地记录，再不行用主窗口连上的本机 hdc 目标去取 */
+  /** 请求里带 UDID 就用它（远程设备）；否则本机（见 InstallService.localDevice） */
   private async targetDevice(request: BridgeRequest): Promise<TargetDevice | undefined> {
     const udid: string = request.udid ?? '';
     if (udid.length > 0) {
@@ -155,10 +165,7 @@ export class CliBridge {
       const name: string = (request.deviceName ?? '').replace(/[^A-Za-z0-9_-]/g, '-');
       return { udid: udid, name: name.length > 0 ? name : `hda-cli-${udid.substring(0, 6)}` };
     }
-    const state: TrayStateFile | undefined = TrayState.read(this.filesDir);
-    const local: TrayDevice | undefined = state?.devices.find((device: TrayDevice) =>
-      device.id.startsWith('127.0.0.1:') && device.state === 'connected');
-    return InstallService.localDevice(this.filesDir, local?.target ?? '');
+    return InstallService.localDevice(this.filesDir);
   }
 
   private static readBase64(path: string): string {

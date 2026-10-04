@@ -3,6 +3,7 @@ import { AppColor, FontSize, IconSize, Radius, Spacing } from '../common/DesignT
 import { CheckAction, CheckItem, CheckState } from '../services/PreflightService';
 import { InstallerStore, InstallTask, TaskState } from '../viewmodel/InstallerStore';
 import { LoginSheet, loginSheetOptions } from '../view/LoginSheet';
+import { HnpPanel } from '../view/HnpPanel';
 import { PermissionRow } from '../view/PermissionRow';
 import { WindowEnv } from '../common/WindowEnv';
 import { INSTALLER_BAR_VP, installerEnv, installerImmersive } from '../installer/InstallerWindow';
@@ -159,6 +160,9 @@ struct Installer {
           }
           if (task.hap !== undefined && task.hap.meta.permissions.length > 0) {
             this.permissions(task)
+          }
+          if (task.hap !== undefined && task.hap.meta.hnp.length > 0) {
+            HnpPanel({ packages: task.hap.meta.hnp })
           }
       }
       .layoutWeight(1)

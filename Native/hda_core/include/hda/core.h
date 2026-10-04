@@ -95,6 +95,9 @@ struct AgcCert {
     std::string id;
     std::string certName;
     std::string certObjectId;
+    int certType = 0;       // 1 = debug, 2 = release
+    long long createTime = 0;  // ms, 0 when unknown
+    long long expireTime = 0;  // ms, 0 when unknown
 };
 
 class AgcClient {
@@ -105,6 +108,8 @@ public:
     bool AddDevice(const std::string &udid, const std::string &deviceName, int deviceType, std::string &err);
     bool AddCert(const std::string &certName, const std::string &csrPem, int certType, AgcCert &out, std::string &err);
     bool DeleteCert(const std::string &certId, std::string &err);
+    // All HarmonyOS certificates of the account; raw (optional) receives the response body.
+    bool ListCerts(std::vector<AgcCert> &out, std::string &err, std::string *raw = nullptr);
     bool CreateProvision(const std::string &provisionName, const std::string &certId,
                          const std::vector<std::string> &deviceIds, const std::string &packageName,
                          const std::vector<std::string> &aclPermissions, std::string &provisionFileUrl,
@@ -124,6 +129,23 @@ private:
 const std::vector<std::string> &AutoAclPermissions();
 
 // ---------------------------------------------------------------- HAP metadata
+// A native software package (.hnp) carried in the HAP (hnp/<abi>/<name>.hnp).
+struct HnpFile {
+    std::string path;      // inside the package, first level (<name>_<version>/) stripped
+    long long size = 0;
+    unsigned mode = 0;     // unix permission bits, 0 when the zip has none
+};
+
+struct HnpPackage {
+    std::string package;   // file name declared in module.json, e.g. "hda.hnp"
+    std::string type;      // "public" (commands on the terminal PATH) or "private"
+    long long size = 0;    // compressed .hnp size, 0 when missing from the HAP
+    std::string name;      // from hnp.json
+    std::string version;
+    std::vector<std::string> links;  // "command -> source" from hnp.json install.links
+    std::vector<HnpFile> files;
+};
+
 struct HapMeta {
     std::string bundleName;
     std::string versionName;
@@ -132,6 +154,7 @@ struct HapMeta {
     int targetApiVersion = 0;
     std::string mainElement; // entry ability of the module, "" when absent
     std::vector<std::string> requestPermissions;
+    std::vector<HnpPackage> hnpPackages;
 };
 
 bool ReadHapMeta(const std::string &hapPath, HapMeta &meta, std::string &err);

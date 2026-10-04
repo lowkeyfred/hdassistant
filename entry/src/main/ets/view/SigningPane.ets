@@ -2,10 +2,14 @@ import { AppColor, FontSize, IconSize, PaneWidth, Radius, Spacing } from '../com
 import { AccountService, AccountState, AccountStatus, DevEcoSession } from '../services/AccountService';
 import { CredentialStore } from '../services/CredentialStore';
 import { LoginController } from '../services/LoginController';
-import { CertSummary, ProfileSummary, SigningService } from '../services/SigningService';
+import { CertSummary, CloudCert, CloudDevice, ProfileSummary, SigningService } from '../services/SigningService';
 import { ShellStore } from '../viewmodel/ShellStore';
 import { EmptyState, Tag } from './CommonWidgets';
 import { LoginSheet, loginSheetOptions } from './LoginSheet';
+
+const TAB_PROFILES: string = 'profiles';
+const TAB_CERTS: string = 'certs';
+const TAB_DEVICES: string = 'devices';
 
 /**
  * 签名管理：华为账号、调试证书、各应用的签名配置（profile）。
@@ -20,6 +24,12 @@ export struct SigningPane {
   @Local hasPassword: boolean = false;
   @Local busy: string = '';
   @Local login: LoginController = new LoginController();
+  /** 下方列表：本机签名配置 / 云端证书 / 云端登记的设备 */
+  @Local tab: string = TAB_PROFILES;
+  @Local cloudCerts: CloudCert[] = [];
+  @Local cloudDevices: CloudDevice[] = [];
+  @Local cloudLoading: boolean = false;
+  @Local cloudError: string = '';
 
   aboutToAppear(): void {
     void this.refresh();
@@ -29,11 +39,12 @@ export struct SigningPane {
     Column({ space: Spacing.lg }) {
       this.accountCard()
       this.certCard()
-      Text(`签名配置（${this.profiles.length}）`)
-        .fontSize(FontSize.body2)
-        .fontColor(AppColor.textSecondary)
-        .width('100%')
-      if (this.profiles.length === 0) {
+      this.tabBar()
+      if (this.tab === TAB_CERTS) {
+        this.cloudCertList()
+      } else if (this.tab === TAB_DEVICES) {
+        this.cloudDeviceList()
+      } else if (this.profiles.length === 0) {
         EmptyState({
           symbol: $r('sys.symbol.key'),
           title: '还没有签名配置',
@@ -60,6 +71,162 @@ export struct SigningPane {
     .padding(Spacing.xl)
     .backgroundColor(AppColor.bgGrid)
     .bindSheet(this.login.active, this.loginSheet(), loginSheetOptions(this.login))
+  }
+
+  @Builder
+  tabBar() {
+    Row({ space: Spacing.sm }) {
+      this.tabButton(TAB_PROFILES, `签名配置 ${this.profiles.length}`)
+      this.tabButton(TAB_CERTS, `云端证书${this.cloudLoaded() ? ` ${this.cloudCerts.length}` : ''}`)
+      this.tabButton(TAB_DEVICES, `已登记设备${this.cloudLoaded() ? ` ${this.cloudDevices.length}` : ''}`)
+      Blank()
+      if (this.tab !== TAB_PROFILES) {
+        if (this.cloudLoading) {
+          LoadingProgress()
+            .width(IconSize.md)
+            .height(IconSize.md)
+        }
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+            .fontSize(IconSize.sm)
+            .fontColor([AppColor.textPrimary])
+        }
+        .width(32)
+        .height(32)
+        .backgroundColor(AppColor.tagBg)
+        .enabled(!this.cloudLoading)
+        .accessibilityText('刷新')
+        .onClick(() => {
+          void this.loadCloud();
+        })
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  tabButton(tab: string, title: string) {
+    Text(title)
+      .fontSize(FontSize.body2)
+      .fontColor(this.tab === tab ? AppColor.textPrimary : AppColor.textSecondary)
+      .fontWeight(this.tab === tab ? FontWeight.Medium : FontWeight.Normal)
+      .padding({ left: Spacing.md, right: Spacing.md, top: 6, bottom: 6 })
+      .borderRadius(16)
+      .backgroundColor(this.tab === tab ? AppColor.selected : Color.Transparent)
+      .accessibilitySelected(this.tab === tab)
+      .onClick(() => {
+        this.tab = tab;
+        if (tab !== TAB_PROFILES && !this.cloudLoaded() && !this.cloudLoading) {
+          void this.loadCloud();
+        }
+      })
+  }
+
+  @Builder
+  cloudCertList() {
+    if (this.cloudError.length > 0) {
+      EmptyState({ symbol: $r('sys.symbol.exclamationmark_triangle'), title: '无法读取云端证书', message: this.cloudError })
+        .layoutWeight(1)
+    } else if (this.cloudCerts.length === 0) {
+      EmptyState({
+        symbol: $r('sys.symbol.key'),
+        title: this.cloudLoading ? '正在读取…' : '云端没有证书',
+        message: '安装应用时会自动申请调试证书'
+      })
+        .layoutWeight(1)
+    } else {
+      List() {
+        ForEach(this.cloudCerts, (cert: CloudCert) => {
+          ListItem() {
+            this.cloudCertRow(cert)
+          }
+        }, (cert: CloudCert) => cert.id)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .borderRadius(Radius.md)
+      .backgroundColor(AppColor.bgSurface)
+      .scrollBar(BarState.Auto)
+    }
+  }
+
+  @Builder
+  cloudCertRow(cert: CloudCert) {
+    Row({ space: Spacing.md }) {
+      Column({ space: Spacing.xxs }) {
+        Text(cert.certName)
+          .fontSize(FontSize.body1)
+          .fontColor(AppColor.textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(`${cert.certType === 1 ? '调试证书' : '发布证书'} · 创建于 ${SigningService.formatDate(cert.createTime)}` +
+          ` · 有效期至 ${SigningService.formatDate(cert.expireTime)}`)
+          .fontSize(FontSize.caption)
+          .fontColor(AppColor.textSecondary)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      if (this.cert !== undefined && this.cert.certId === cert.id) {
+        Tag({ text: '本机在用' })
+      }
+      if (cert.certType === 1) {
+        this.button('删除', true, () => {
+          const inUse: boolean = this.cert !== undefined && this.cert.certId === cert.id;
+          void this.confirm('删除云端证书？', inUse ?
+            '这是本机正在使用的调试证书：删除后本机的签名配置全部失效，下次安装应用时自动重新申请。' :
+            '用这张证书签名的应用已经安装的不受影响；之后无法再用它签名。', '删除', () => {
+              void this.deleteCloudCert(cert.id);
+            });
+        })
+      }
+    }
+    .width('100%')
+    .height(PaneWidth.appRow)
+    .padding({ left: Spacing.lg, right: Spacing.lg })
+  }
+
+  @Builder
+  cloudDeviceList() {
+    if (this.cloudError.length > 0) {
+      EmptyState({ symbol: $r('sys.symbol.exclamationmark_triangle'), title: '无法读取设备列表', message: this.cloudError })
+        .layoutWeight(1)
+    } else if (this.cloudDevices.length === 0) {
+      EmptyState({
+        symbol: $r('sys.symbol.phone'),
+        title: this.cloudLoading ? '正在读取…' : '还没有登记设备',
+        message: '安装到某台设备时会自动登记'
+      })
+        .layoutWeight(1)
+    } else {
+      List() {
+        ForEach(this.cloudDevices, (device: CloudDevice) => {
+          ListItem() {
+            Column({ space: Spacing.xxs }) {
+              Text(device.deviceName)
+                .fontSize(FontSize.body1)
+                .fontColor(AppColor.textPrimary)
+              Text(device.udid)
+                .fontSize(FontSize.caption)
+                .fontColor(AppColor.textSecondary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .ellipsisMode(EllipsisMode.CENTER)
+                .copyOption(CopyOptions.LocalDevice)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .justifyContent(FlexAlign.Center)
+            .width('100%')
+            .height(PaneWidth.appRow)
+            .padding({ left: Spacing.lg, right: Spacing.lg })
+          }
+        }, (device: CloudDevice) => device.id)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .borderRadius(Radius.md)
+      .backgroundColor(AppColor.bgSurface)
+      .scrollBar(BarState.Auto)
+    }
   }
 
   @Builder
@@ -215,6 +382,44 @@ export struct SigningPane {
     } finally {
       this.busy = '';
     }
+  }
+
+  private cloudLoaded(): boolean {
+    return this.cloudCerts.length > 0 || this.cloudDevices.length > 0;
+  }
+
+  private async loadCloud(): Promise<void> {
+    const session: DevEcoSession | undefined = this.session();
+    if (session === undefined) {
+      this.cloudError = '登录华为开发者账号后才能查看';
+      return;
+    }
+    this.cloudLoading = true;
+    this.cloudError = '';
+    try {
+      const fresh: DevEcoSession = await AccountService.getInstance().ensureSilent();
+      this.cloudCerts = await SigningService.listCloudCerts(fresh);
+      this.cloudDevices = await SigningService.listCloudDevices(fresh);
+    } catch (err) {
+      this.cloudError = (err as Error).message ?? String(err);
+    } finally {
+      this.cloudLoading = false;
+    }
+  }
+
+  private async deleteCloudCert(certId: string): Promise<void> {
+    this.busy = '删除证书';
+    try {
+      const session: DevEcoSession = await AccountService.getInstance().ensureSilent();
+      await SigningService.deleteCloudCert(this.store.filesPath, session, certId);
+      this.store.toast = '已删除云端证书';
+    } catch (err) {
+      this.store.toast = `删除失败：${(err as Error).message ?? String(err)}`;
+    } finally {
+      this.busy = '';
+    }
+    await this.refresh();
+    await this.loadCloud();
   }
 
   private async loginNow(): Promise<void> {
