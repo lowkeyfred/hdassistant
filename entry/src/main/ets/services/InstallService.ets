@@ -1,0 +1,296 @@
+import { coreHapMetaAsync, execFileOnceAsync } from 'libhdc_napi.so';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { Environment, fileIo as fs, fileUri } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { JsonFile } from '../common/JsonFile';
+import { AccountService, DevEcoSession, LoginPresenter } from './AccountService';
+import { HdcService } from './HdcService';
+import { LocalShell, ShellResult } from './LocalShell';
+import { SigningMaterial, SigningService, TargetDevice } from './SigningService';
+
+const DOMAIN: number = 0x0000;
+const TAG: string = 'InstallService';
+const SELF_BUNDLE: string = 'com.hdassistant.app';
+const TOYBOX: string = '/system/bin/toybox';
+const BM_INSTALL_TIMEOUT_MS: number = 300000;
+
+/** coreHapMetaAsync 的结果 */
+export interface HapMeta {
+  bundleName: string;
+  versionName: string;
+  versionCode: number;
+  minApiVersion: number;
+  targetApiVersion: number;
+  /** 入口 Ability，安装后「打开」用 */
+  mainElement: string;
+  permissions: string[];
+  /** 需要写进 profile 的受限权限 */
+  acl: string[];
+  /** 解析出的应用名（取不到为空） */
+  label: string;
+  /** 解出到工作目录的图标文件（单层 / 分层），取不到为空 */
+  icon: string;
+  foreground: string;
+  background: string;
+}
+
+/** 已复制到沙箱并解析过的安装包 */
+export interface PreparedHap {
+  workDir: string;
+  input: string;
+  /** 用户目录里的原始路径（暂存签名包时优先放回同目录），不是用户目录则为空 */
+  sourcePath: string;
+  fileName: string;
+  size: number;
+  meta: HapMeta;
+}
+
+/** 安装目标：本机（bm）或经 hdc 连接的设备 */
+export interface InstallTarget {
+  /** 空 = 本机 */
+  connectKey: string;
+  name: string;
+  /** 远程设备的 UDID（来自概览）；本机为空，自动获取 */
+  udid: string;
+  /** 远程设备的 API 版本；本机为 0 */
+  apiVersion: number;
+}
+
+export const LOCAL_TARGET: InstallTarget = { connectKey: '', name: '本机', udid: '', apiVersion: 0 };
+
+export interface InstallContext {
+  filesDir: string;
+  target: InstallTarget;
+  /** 已连接的本机 hdc 目标（127.0.0.1:<端口>），读不到本机 UDID 时备用；没有则为空 */
+  localTarget: string;
+  /** 需要登录时显示登录界面 */
+  presenter: LoginPresenter;
+  /** 进度（一行一步） */
+  log: (line: string) => void;
+}
+
+interface LocalDeviceRecord {
+  udid: string;
+  name: string;
+}
+
+/**
+ * 在本机（PC）安装 HAP：解析 → 登录 → 签名材料 → 签名 → 暂存到用户目录 → 本机 bm install。
+ *
+ * bm 把路径交给系统包管理服务，它看不到应用沙箱，所以签名后的包必须暂存到用户目录（装完即删）：
+ * 优先放在所选 HAP 的同目录，其次 <下载>/com.hdassistant.app。
+ */
+export class InstallService {
+  /**
+   * 立刻把文件复制进沙箱：文件管理器给的 URI 读权限只在本次拉起期间有效。
+   */
+  static async prepare(uri: string, cacheDir: string): Promise<PreparedHap> {
+    const workDir: string = `${cacheDir}/install-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    JsonFile.ensureDir(`${workDir}/icon`);
+    try {
+      const input: string = `${workDir}/input.hap`;
+      const size: number = InstallService.copyFromUri(uri, input);
+      const path: string = InstallService.pathOf(uri);
+      const meta: HapMeta = JSON.parse(await coreHapMetaAsync(input, `${workDir}/icon`)) as HapMeta;
+      return {
+        workDir: workDir,
+        input: input,
+        sourcePath: path.startsWith('/storage/Users/') ? path : '',
+        fileName: path.substring(path.lastIndexOf('/') + 1),
+        size: size,
+        meta: meta
+      };
+    } catch (err) {
+      InstallService.removeTree(workDir);
+      throw new Error(`无法读取安装包：${(err as Error).message ?? String(err)}`);
+    }
+  }
+
+  static async install(hap: PreparedHap, ctx: InstallContext): Promise<void> {
+    const log = (line: string): void => {
+      hilog.info(DOMAIN, TAG, 'install %{public}s: %{public}s', hap.meta.bundleName, line);
+      ctx.log(line);
+    };
+    const remote: boolean = ctx.target.connectKey.length > 0;
+    const device: TargetDevice | undefined = remote ?
+      { udid: ctx.target.udid, name: InstallService.agcDeviceName(ctx.target.name, ctx.target.udid) } :
+      await InstallService.localDevice(ctx.filesDir, ctx.localTarget);
+    if (device === undefined || device.udid.length === 0) {
+      throw new Error(remote ? '没有目标设备的 UDID：请先在概览页刷新一次设备信息' :
+        '无法获取本机 UDID：请在鸿蒙调试助手主窗口中连接本机（输入调试端口）一次');
+    }
+    log('登录华为开发者账号');
+    const session: DevEcoSession = await AccountService.getInstance().ensure(ctx.presenter);
+    log(`已登录：${session.nickName}`);
+    const material: SigningMaterial =
+      await SigningService.ensureMaterial(ctx.filesDir, session, hap.meta.bundleName, hap.meta.acl, device, log);
+    log('签名');
+    const signed: string = `${hap.workDir}/signed.hap`;
+    await SigningService.sign(material, hap.input, signed);
+    if (remote) {
+      log(`安装到 ${ctx.target.name}`);
+      await InstallService.hdcInstall(signed, ctx.target.connectKey);
+    } else {
+      log('安装到本机');
+      await InstallService.bmInstall(signed, hap.sourcePath, hap.meta.bundleName);
+    }
+  }
+
+  /** 经 hdc 安装：hdc server 子进程与本应用同沙箱，直接读工作目录里的签名包 */
+  private static async hdcInstall(signed: string, connectKey: string): Promise<void> {
+    const output: string = await HdcService.getInstance().install(connectKey, signed);
+    hilog.info(DOMAIN, TAG, 'hdc install: %{public}s', output);
+    const text: string = output.toLowerCase();
+    if (text.includes('successfully') && !text.includes('[fail]')) {
+      return;
+    }
+    throw new Error(InstallService.explainBmError(output, -1));
+  }
+
+  /** AGC 设备名只接受字母数字等：用设备名 + UDID 前缀 */
+  private static agcDeviceName(name: string, udid: string): string {
+    const safe: string = name.replace(/[^A-Za-z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+    return `hda-${safe.length > 0 ? safe.substring(0, 24) : 'device'}-${udid.substring(0, 6)}`;
+  }
+
+  static cleanup(hap: PreparedHap): void {
+    InstallService.removeTree(hap.workDir);
+  }
+
+  /** 清理上次中断（例如崩溃）留下的工作目录；只在没有安装任务时调用 */
+  static sweepStale(cacheDir: string): void {
+    try {
+      for (const name of fs.listFileSync(cacheDir)) {
+        if (name.startsWith('install-')) {
+          InstallService.removeTree(`${cacheDir}/${name}`);
+        }
+      }
+    } catch (_) {
+      // 缓存目录不可读：忽略
+    }
+  }
+
+  /** 本机 UDID 与设备名：读到后永久缓存；拿不到返回 undefined */
+  static async localDevice(filesDir: string, localTarget: string): Promise<TargetDevice | undefined> {
+    const recordPath: string = `${filesDir}/local-device.json`;
+    const saved: LocalDeviceRecord | undefined = JsonFile.read<LocalDeviceRecord>(recordPath);
+    if (saved !== undefined && saved.udid.length > 0) {
+      return saved;
+    }
+    let udid: string = InstallService.findUdid((await LocalShell.bm(['get', '--udid'])).output);
+    if (udid.length === 0 && localTarget.length > 0) {
+      try {
+        udid = InstallService.findUdid(await HdcService.getInstance().shell(localTarget, 'bm get --udid'));
+      } catch (_) {
+        // hdc 不可用
+      }
+    }
+    if (udid.length === 0) {
+      return undefined;
+    }
+    const model: string = (deviceInfo.productModel ?? '').replace(/[^A-Za-z0-9_-]/g, '-');
+    const record: LocalDeviceRecord = {
+      udid: udid,
+      name: model.length > 0 ? `hda-${model}` : `hda-${udid.substring(0, 8)}`
+    };
+    try {
+      JsonFile.write(recordPath, record);
+    } catch (_) {
+      // 下次再存
+    }
+    return record;
+  }
+
+  private static async bmInstall(signed: string, sourcePath: string, bundleName: string): Promise<void> {
+    const dirs: string[] = [];
+    if (sourcePath.length > 0 && sourcePath.lastIndexOf('/') > 0) {
+      dirs.push(sourcePath.substring(0, sourcePath.lastIndexOf('/')));
+    }
+    try {
+      dirs.push(`${Environment.getUserDownloadDir()}/${SELF_BUNDLE}`);
+    } catch (_) {
+      // 没有下载目录权限
+    }
+    const errors: string[] = [];
+    for (const dir of dirs) {
+      const staged: string = `${dir}/.hda-install-${Date.now()}-${bundleName}.hap`;
+      try {
+        JsonFile.ensureDir(dir);
+        fs.copyFileSync(signed, staged);
+      } catch (err) {
+        errors.push(`${dir}：${(err as Error).message}`);
+        continue;
+      }
+      try {
+        // bm 进程与本应用视角不同，放宽为可读
+        await execFileOnceAsync(TOYBOX, ['chmod', '644', staged], 10000);
+        const result: ShellResult = await LocalShell.bm(['install', '-r', '-p', staged], BM_INSTALL_TIMEOUT_MS);
+        hilog.info(DOMAIN, TAG, 'bm install code=%{public}d: %{public}s', result.code, result.output);
+        const text: string = result.output.toLowerCase();
+        if (text.includes('success') && !text.includes('fail') && !text.includes('error')) {
+          return;
+        }
+        // 只有路径不可见才换下一个目录，其他错误直接报告
+        if (!text.includes('9568269') && !text.includes('file path invalid')) {
+          throw new Error(InstallService.explainBmError(result.output, result.code));
+        }
+        errors.push(`${dir}：${result.output}`);
+      } finally {
+        JsonFile.remove(staged);
+      }
+    }
+    throw new Error(`没有可供系统安装服务读取的暂存目录：\n${errors.join('\n')}`);
+  }
+
+  /** 常见 bm 错误给出可操作的说明，原始输出附在后面 */
+  private static explainBmError(output: string, code: number): string {
+    const text: string = output.toLowerCase();
+    let hint: string = '';
+    if (text.includes('sign info inconsistent') || text.includes('signature') && text.includes('inconsistent')) {
+      hint = '本机已安装同包名、但签名不同的应用（例如应用市场版本或其他电脑签名的版本），需要先卸载它';
+    } else if (text.includes('downgrade') || text.includes('version code')) {
+      hint = '安装包的版本号低于已安装的版本，不能降级安装';
+    } else if (text.includes('permission') && text.includes('grant')) {
+      hint = '应用申请的权限无法授予，可能用到了需要特殊审批的权限';
+    } else if (text.includes('developer mode') || text.includes('developermode')) {
+      hint = '需要在设置中打开开发者模式';
+    } else if (text.includes('older sdk') || text.includes('9568297') || text.includes('api version') ||
+      text.includes('compatible')) {
+      hint = '安装包要求的系统版本高于本机';
+    }
+    const raw: string = output.length > 0 ? output : `bm 退出码 ${code}`;
+    return hint.length > 0 ? `${hint}\n${raw}` : raw;
+  }
+
+  /** 返回复制的字节数 */
+  private static copyFromUri(uri: string, dest: string): number {
+    const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    try {
+      fs.copyFileSync(file.fd, dest);
+      return fs.statSync(file.fd).size;
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private static pathOf(uri: string): string {
+    try {
+      return uri.startsWith('file://') ? new fileUri.FileUri(uri).path : uri;
+    } catch (_) {
+      return uri;
+    }
+  }
+
+  private static findUdid(output: string): string {
+    const match: RegExpMatchArray | null = output.match(/\b[0-9A-Fa-f]{64}\b/);
+    return match !== null ? match[0] : '';
+  }
+
+  private static removeTree(path: string): void {
+    try {
+      fs.rmdirSync(path);
+    } catch (_) {
+      // 缓存目录，系统也会清理
+    }
+  }
+}

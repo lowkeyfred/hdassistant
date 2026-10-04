@@ -1,0 +1,100 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#0D0D0F"
+    },
+    {
+      "name": "app_bg_base",
+      "value": "#0D0D0F"
+    },
+    {
+      "name": "app_bg_surface",
+      "value": "#1A1B1E"
+    },
+    {
+      "name": "app_bg_grid",
+      "value": "#141517"
+    },
+    {
+      "name": "app_bg_canvas",
+      "value": "#000000"
+    },
+    {
+      "name": "app_bg_thumb",
+      "value": "#26282D"
+    },
+    {
+      "name": "app_divider",
+      "value": "#2C2E33"
+    },
+    {
+      "name": "app_text_primary",
+      "value": "#E6E7EA"
+    },
+    {
+      "name": "app_text_secondary",
+      "value": "#A2A6AE"
+    },
+    {
+      "name": "app_text_tertiary",
+      "value": "#71767F"
+    },
+    {
+      "name": "app_text_on_accent",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "app_accent",
+      "value": "#8C9BFF"
+    },
+    {
+      "name": "app_accent_soft",
+      "value": "#232742"
+    },
+    {
+      "name": "app_hover",
+      "value": "#14FFFFFF"
+    },
+    {
+      "name": "app_pressed",
+      "value": "#24FFFFFF"
+    },
+    {
+      "name": "app_focus",
+      "value": "#8C9BFF"
+    },
+    {
+      "name": "app_tag_bg",
+      "value": "#26282D"
+    },
+    {
+      "name": "app_badge",
+      "value": "#B3000000"
+    },
+    {
+      "name": "app_danger",
+      "value": "#FF8F80"
+    },
+    {
+      "name": "app_scrim",
+      "value": "#99000000"
+    },
+    {
+      "name": "app_shadow",
+      "value": "#66000000"
+    },
+    {
+      "name": "app_success",
+      "value": "#5FD48C"
+    },
+    {
+      "name": "app_warning",
+      "value": "#F2B456"
+    },
+    {
+      "name": "app_selected",
+      "value": "#1FFFFFFF"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+--- a/libusb/os/linux_usbfs.c
++++ b/libusb/os/linux_usbfs.c
+@@ -401,8 +401,17 @@
+ 
+ 		r = statfs(SYSFS_MOUNT_PATH, &statfsbuf);
+ 		if (r == 0 && statfsbuf.f_type == SYSFS_MAGIC) {
+-			usbi_dbg(ctx, "sysfs is available");
+-			sysfs_available = 1;
++			/* HDA: an app sandbox may mount sysfs but deny listing SYSFS_DEVICE_PATH, which
++			 * sysfs_get_device_list needs; enumerate through usbfs instead. */
++			DIR *devices = opendir(SYSFS_DEVICE_PATH);
++			if (devices) {
++				closedir(devices);
++				usbi_dbg(ctx, "sysfs is available");
++				sysfs_available = 1;
++			} else {
++				usbi_warn(ctx, "sysfs device list not readable (errno=%d), using usbfs", errno);
++				sysfs_available = 0;
++			}
+ 		} else {
+ 			usbi_warn(ctx, "sysfs not mounted");
+ 			sysfs_available = 0;

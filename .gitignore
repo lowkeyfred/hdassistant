@@ -1,0 +1,18 @@
+/oh_modules
+**/build
+/.hvigor
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+**/.test
+/.appanalyzer
+/.bitfun
+/logs/
+/files/
+entry/.arkts/
+/build/
+/local.properties
+*.log
+# scripts/build-openssl.sh 生成
+/Native/third_party/openssl/

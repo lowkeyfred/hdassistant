@@ -1,0 +1,172 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": [
+      "2in1"
+    ],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "requestPermissions": [
+      {
+        "name": "ohos.permission.INTERNET"
+      },
+      {
+        // 通过 USB 调试连接 HarmonyOS 设备（受限开放权限，仅 PC/2in1，IDE / 调测工具可申请，系统授权，需 ACL）
+        "name": "ohos.permission.READ_WRITE_USB_DEV"
+      },
+      {
+        "name": "ohos.permission.SET_WINDOW_TRANSPARENT"
+      },
+      {
+        "name": "ohos.permission.PREPARE_APP_TERMINATE",
+        "reason": "$string:perm_reason_prepare_app_terminate",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        // 允许应用在开发者模式下调用 BM 工具（起始版本 26.0.0，仅 PC/2in1 的 shell/IDE 类应用可申请）。
+        // 该权限为受限开放权限：权限级别 system_basic、授权方式系统授权（system_grant），
+        // 因此无需 reason 与 usedScene；但必须在签名 profile（AGC ACL）中带上该权限，
+        // 否则仅声明权限会导致应用安装失败。
+        "name": "ohos.permission.ALLOW_USE_BM"
+      },
+      {
+        // 查询应用基本信息（normal，系统授权）：应用内 bm dump 以本应用身份访问包管理服务，缺它会被拒
+        "name": "ohos.permission.GET_BUNDLE_INFO"
+      },
+      {
+        // 动态沙箱（受限开放权限，需 ACL）：普通应用沙箱看不到 /system/bin，
+        // 测试模式直接 exec /system/bin/bm 依赖它（与 Workspace/demo 一致）。
+        "name": "ohos.permission.CUSTOM_SANDBOX"
+      },
+      {
+        // 用户目录读写（受限，系统授权，需 ACL）：bm 流式安装时要能读到安装包。
+        "name": "ohos.permission.READ_WRITE_USER_FILE",
+        "reason": "$string:perm_reason_user_file",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        // 免弹窗访问用户公共路径（受限，手动设置授权，PC/2in1）。
+        "name": "ohos.permission.ACCESS_USER_FULL_DISK",
+        "reason": "$string:perm_reason_user_file",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        // 下载目录读写（用户授权）：测试模式把签名包暂存到 <Download>/<包名>。
+        "name": "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY",
+        "reason": "$string:perm_reason_user_file",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.FILE_ACCESS_PERSIST",
+        "reason": "$string:perm_reason_user_file",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      }
+    ],
+    "pages": "$profile:main_pages",
+    "metadata": [
+      {
+        // 应用级开启沉浸光感（API 26，targetSDK ≥ 26.0.0）：标题栏、弹窗、Toggle、Slider 获得系统材质。
+        // 官方建议把它当稀缺视觉资源：不要给整页 / 列表 / 实时日志铺材质。
+        "name": "ohos.arkui.UIMaterial.state",
+        "value": "enable"
+      }
+    ],
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:start_window_icon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "skills": [
+          {
+            "entities": [
+              "entity.system.home"
+            ],
+            "actions": [
+              "action.system.home"
+            ]
+          }
+        ]
+      },
+      {
+        // 安装器：双击 .hap（文件关联）或主窗口「安装 HAP」打开，只装到本机。
+        // singleton：再次双击只追加到队列；只声明 openharmony.hap，不接管其他文件类型。
+        "name": "InstallerAbility",
+        "srcEntry": "./ets/installer/InstallerAbility.ets",
+        "description": "$string:InstallerAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:InstallerAbility_label",
+        "startWindowIcon": "$media:start_window_icon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "launchType": "singleton",
+        "removeMissionAfterTerminate": true,
+        // 页面不滚动：最小尺寸保证安装前检查、进度和按钮都放得下
+        "minWindowWidth": 520,
+        "minWindowHeight": 680,
+        // 默认大小与位置由系统在创建窗口时直接使用（运行时再 resize / move 会先显示默认尺寸再跳变）
+        "metadata": [
+          { "name": "ohos.ability.window.width", "value": "560" },
+          { "name": "ohos.ability.window.height", "value": "720" },
+          { "name": "ohos.ability.window.left", "value": "center" },
+          { "name": "ohos.ability.window.top", "value": "center" }
+        ],
+        "skills": [
+          {
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "type": "openharmony.hap",
+                "linkFeature": "FileOpen"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "TrayPanelAbility",
+        "srcEntry": "./ets/trayability/TrayPanelAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "type": "statusBarView",
+        "exported": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Compact version: slightly larger gap and simpler arrow for 16–24 px -->
+  <g fill="#FFFFFF">
+    <rect x="158" y="158" width="254" height="254" rx="60"/>
+    <rect x="476" y="158" width="254" height="254" rx="60"/>
+    <rect x="158" y="476" width="254" height="254" rx="60"/>
+  </g>
+  <g fill="none" stroke="#FFFFFF" stroke-width="78" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M603 492V606"/>
+    <path d="M535 551L603 619L671 551"/>
+    <path d="M516 702H690"/>
+  </g>
+</svg>

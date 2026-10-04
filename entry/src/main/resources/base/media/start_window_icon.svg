@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3D8DF8"/>
+      <stop offset="1" stop-color="#1F68F6"/>
+    </linearGradient>
+    <radialGradient id="bloom" cx="22%" cy="18%" r="80%">
+      <stop offset="0" stop-color="#58AAFF" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#58AAFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="button" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0" stop-color="#4B9EFD"/>
+      <stop offset="1" stop-color="#1866F4"/>
+    </linearGradient>
+    <clipPath id="iconMask">
+      <rect width="1024" height="1024" rx="140"/>
+    </clipPath>
+  </defs>
+  <g transform="translate(256 256) scale(0.5)" clip-path="url(#iconMask)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <rect width="1024" height="1024" fill="url(#bloom)"/>
+    <g>
+      <rect x="188" y="174" width="297" height="295" rx="62" fill="#FEFEFE"/>
+      <rect x="530" y="174" width="297" height="295" rx="62" fill="#FEFEFE"/>
+      <rect x="188" y="515" width="297" height="295" rx="62" fill="#FEFEFE"/>
+      <rect x="530" y="515" width="297" height="295" rx="62" fill="#FEFEFE"/>
+    </g>
+    <circle cx="782" cy="760" r="148" fill="url(#button)" stroke="#E2F2FF" stroke-width="6"/>
+    <g fill="none" stroke="#FFF" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 782 671 V 756" stroke-width="28"/>
+      <path d="M 735 732 L 782 779 L 829 732" stroke-width="28"/>
+      <path d="M 717 825 H 847" stroke-width="29"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "在鸿蒙 PC 上管理手机和平板的应用与设备"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "在鸿蒙 PC 上管理手机和平板的应用与设备"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "鸿蒙调试助手"
+    },
+    {
+      "name": "perm_reason_rw_download",
+      "value": "用于将签名后的HAP写入Download目录并安装。"
+    },
+    {
+      "name": "perm_reason_rw_documents",
+      "value": "用于将签名后的HAP写入Documents目录并安装。"
+    },
+    {
+      "name": "perm_reason_prepare_app_terminate",
+      "value": "用于拦截关闭动作并将应用最小化到托盘。"
+    },
+    {
+      "name": "perm_reason_user_file",
+      "value": "需要读写用户目录中的安装包，以便本机安装。"
+    },
+    {
+      "name": "InstallerAbility_label",
+      "value": "安装 HAP"
+    },
+    {
+      "name": "InstallerAbility_desc",
+      "value": "签名并安装 HAP 到本机"
+    }
+  ]
+}
