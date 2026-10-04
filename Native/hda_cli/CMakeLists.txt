@@ -7,7 +7,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(HDA_CLI_VERSION "0.1.0" CACHE STRING "hda CLI version")
-set(HDA_DIST_BASE "https://raw.gitcode.com/autoend/hdassistant/raw/dist" CACHE STRING "Where install.sh, the CLI and the unsigned HAP are published")
 
 set(PROJECT_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(NATIVE_ROOT ${PROJECT_ROOT}/Native)
@@ -62,7 +61,6 @@ add_executable(hda
 )
 target_compile_definitions(hda PRIVATE
   HDA_CLI_VERSION="${HDA_CLI_VERSION}"
-  HDA_DIST_BASE="${HDA_DIST_BASE}"
 )
 target_include_directories(hda PRIVATE
   ${ENTRY_CPP_ROOT}

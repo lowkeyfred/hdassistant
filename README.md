@@ -22,40 +22,38 @@
 在电脑的终端里运行：
 
 ```sh
-wget -O - https://raw.gitcode.com/autoend/hdassistant/raw/dist/install.sh | sh
+wget -O - "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/install.sh?ref=dist" | sh
 ```
 
-脚本会下载命令行工具 `hda`，登录华为开发者账号后用一次性调试证书为鸿蒙调试助手签名，再用系统的 `bm` 安装；临时证书与工具在结束后删除。
+脚本会下载命令行工具 `hda`，登录华为开发者账号（自动打开浏览器），用一次性调试证书为鸿蒙调试助手签名，再用系统的 `bm` 安装；临时证书与工具在结束后删除。
 
-首次在一台电脑上使用、且开发者账号里还没有登记过这台电脑时，需要先打开「开发者选项 → 无线调试」，用调试端口运行一次：
-
-```sh
-sh install.sh --target <调试端口>
-```
+如果这台电脑还没有登记到开发者账号，安装过程中会提示打开「设置 > 系统 > 开发者选项 > 无线调试」并输入显示的端口，登记一次即可，之后不再询问。
 
 ## 命令行工具 `hda`
 
 `hda` 为任意 HAP 签名并安装。鸿蒙调试助手在运行（包括最小化到托盘）时，`hda` 直接使用应用里的签名材料，不需要再登录。
 
-获取：
+获取（`hda` 是入口脚本，`hda-cli-aarch64` 是它调用的程序，两者放在同一目录）：
 
 ```sh
 mkdir -p ~/hda && cd ~/hda
-wget https://raw.gitcode.com/autoend/hdassistant/raw/dist/hda-cli-aarch64
-wget https://raw.gitcode.com/autoend/hdassistant/raw/dist/hda.sh
-chmod 755 hda-cli-aarch64 hda.sh
+wget -O hda "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/hda?ref=dist"
+wget -O hda-cli-aarch64 "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/hda-cli-aarch64?ref=dist"
+chmod 755 hda hda-cli-aarch64
 ```
 
-用法（`hda.sh` 是入口；`bm` 只能由终端的 shell 直接调用，不要直接运行 `hda-cli-aarch64` 安装到本机）：
+用法：
 
 ```sh
-sh hda.sh install <hap|url>                    # 签名并安装到这台电脑
-sh hda.sh install <hap> --target <ip:端口>     # 经 hdc 安装到其他设备
-sh hda.sh install <hap> --account              # 不用应用的签名材料，登录账号并用临时证书签名（可换账号）
-sh hda.sh install <hap> --keep-signed <path>   # 只签名，签名包保存到 path
+./hda install <hap|url>                    # 签名并安装到这台电脑
+./hda install <hap> --target <ip:端口>     # 经 hdc 安装到其他设备
+./hda install <hap> --account              # 不用应用的签名材料，登录账号并用临时证书签名（可换账号）
+./hda install <hap> --keep-signed <path>   # 只签名，签名包保存到 path
 ```
 
 其他选项：`--udid <udid>`（为指定设备签名）、`--acl <权限>`（额外加入 ACL）、`--no-browser`、`-v`。
+
+`bm` 只能由终端的 shell 直接调用（经自签名程序派生就会失败），所以安装由 `hda` 脚本调用 `bm`，不要直接用 `hda-cli-aarch64` 安装到本机。
 
 ## 从源码构建
 
@@ -67,7 +65,7 @@ hvigorw assembleHap --mode module -p product=default   # 构建 HAP（未签名�
 scripts/build-hda-cli.sh   # 构建命令行工具，产物在 build/hda-cli/dist
 ```
 
-构建出的 HAP 未签名，用 `sh build/hda-cli/dist/hda.sh install entry/build/default/outputs/default/entry-default-unsigned.hap` 签名安装。
+构建出的 HAP 未签名，用 `build/hda-cli/dist/hda install entry/build/default/outputs/default/entry-default-unsigned.hap` 签名安装。
 
 鸿蒙调试助手申请了几项仅对调试工具开放的受限权限（如 `ohos.permission.ALLOW_USE_BM`、`ohos.permission.READ_WRITE_USB_DEV`），`hda` 会自动把它们写进调试 Profile 的 ACL。
 

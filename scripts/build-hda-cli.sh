@@ -5,14 +5,13 @@
 #   HDA_HAP=<unsigned.hap> scripts/build-hda-cli.sh
 #                                        -> also stages hda-unsigned.hap(.sha256)
 #
-# Env: OHOS_NDK_HOME (default: deveco_tools musl-native NDK), HDA_DIST_BASE, ELF_SELF_SIGN, JOBS
+# Env: OHOS_NDK_HOME (default: deveco_tools musl-native NDK), ELF_SELF_SIGN, JOBS
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NDK="${OHOS_NDK_HOME:-$HOME/.local/opt/deveco_tools/sdk/default/openharmony/native}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build/hda-cli}"
 DIST_DIR="$BUILD_DIR/dist"
-DIST_BASE="${HDA_DIST_BASE:-https://raw.gitcode.com/autoend/hdassistant/raw/dist}"
 ELF_SELF_SIGN="${ELF_SELF_SIGN:-$HOME/.local/opt/command-line-tools/tools/elf-self-sign.ts}"
 CMAKE="$NDK/build-tools/cmake/bin/cmake"
 NINJA="$NDK/build-tools/cmake/bin/ninja"
@@ -24,10 +23,10 @@ NINJA="$NDK/build-tools/cmake/bin/ninja"
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/ohos.toolchain.cmake" \
   -DOHOS_ARCH=arm64-v8a \
   -DOHOS_STL=c++_static \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DHDA_DIST_BASE="$DIST_BASE"
+  -DCMAKE_BUILD_TYPE=Release
 "$CMAKE" --build "$BUILD_DIR" -j"${JOBS:-4}"
 
+rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 OUT="$DIST_DIR/hda-cli-aarch64"
 cp -f "$BUILD_DIR/hda" "$OUT"
@@ -53,8 +52,8 @@ if [ -n "${HDA_HAP:-}" ]; then
   sha256_of "$DIST_DIR/hda-unsigned.hap" > "$DIST_DIR/hda-unsigned.hap.sha256"
 fi
 cp -f "$ROOT/scripts/install.sh" "$DIST_DIR/install.sh"
-cp -f "$ROOT/scripts/hda.sh" "$DIST_DIR/hda.sh"
-chmod 755 "$DIST_DIR/hda.sh"
+cp -f "$ROOT/scripts/hda" "$DIST_DIR/hda"
+chmod 755 "$DIST_DIR/hda"
 
 echo "release assets in $DIST_DIR:"
 ls -l "$DIST_DIR"

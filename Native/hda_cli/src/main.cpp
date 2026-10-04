@@ -1,5 +1,5 @@
 // hda CLI: sign a HAP with a throw-away DevEco debug certificate, then either install it through
-// hdc (--target) or leave it for the terminal's bm (--keep-signed; scripts/hda.sh does that).
+// hdc (--target) or leave it for the terminal's bm (--keep-signed; the scripts/hda entry does that).
 // `self-install` downloads the HDA HAP from the GitCode dist branch first.
 //
 // bm only works when started straight from the terminal's shell: started by this self-signed
@@ -36,7 +36,8 @@
 #define HDA_CLI_VERSION "0.1.0"
 #endif
 #ifndef HDA_DIST_BASE
-#define HDA_DIST_BASE "https://raw.gitcode.com/autoend/hdassistant/raw/dist"
+// {file} 换成文件名；没有 {file} 时按目录拼接。raw.gitcode.com 不提供二进制文件，用 API 地址
+#define HDA_DIST_BASE "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/{file}?ref=dist"
 #endif
 
 namespace {
@@ -46,6 +47,8 @@ using hda::LogInfo;
 const char *kKeyAlias = "hda";
 const char *kSubject = "C=CN,O=HDA,OU=Debug,CN=HDA Debug";
 const char *kSelfHapName = "hda-unsigned.hap";
+// 需要先登记本机（hda 脚本 / install.sh 据此询问调试端口后用 --target 重试）
+const int kExitNeedRegistration = 3;
 const size_t kMaxHapBytes = 512u * 1024u * 1024u;
 const int kDeviceType = 4;
 
@@ -525,22 +528,32 @@ bool Interrupted(std::string &err)
     return false;
 }
 
+// 发布文件地址：base 含 {file} 时替换，否则按目录拼接
+std::string DistUrl(std::string base, const std::string &file)
+{
+    const size_t pos = base.find("{file}");
+    if (pos != std::string::npos) {
+        return base.replace(pos, 6, file);
+    }
+    while (!base.empty() && base.back() == '/') {
+        base.pop_back();
+    }
+    return base + "/" + file;
+}
+
 bool ObtainHap(const Options &opts, bool selfInstall, const std::string &workDir, std::string &hapPath,
                std::string &err)
 {
     std::string url;
     std::string expected = opts.sha256;
     if (selfInstall && opts.hap.empty()) {
-        std::string base = opts.releaseBase.empty()
-            ? std::string(HDA_DIST_BASE)
-            : opts.releaseBase;
-        while (!base.empty() && base.back() == '/') {
-            base.pop_back();
-        }
-        url = base + "/" + kSelfHapName;
+        const char *envBase = getenv("HDA_DIST_BASE");
+        const std::string base = !opts.releaseBase.empty() ? opts.releaseBase :
+            (envBase != nullptr && *envBase != '\0' ? std::string(envBase) : std::string(HDA_DIST_BASE));
+        url = DistUrl(base, kSelfHapName);
         if (expected.empty()) {
             const std::string shaPath = workDir + "/hap.sha256";
-            if (!hda::HttpDownload(url + ".sha256", shaPath, 4096, err)) {
+            if (!hda::HttpDownload(DistUrl(base, std::string(kSelfHapName) + ".sha256"), shaPath, 4096, err)) {
                 return false;
             }
             std::string text;
@@ -941,7 +954,8 @@ int RunInstall(const Options &opts, bool selfInstall)
             }
         }
         if (deviceIds.empty()) {
-            return Fail("账号下还没有登记任何设备：请先用 --target <本机调试端口> 运行一次，登记本机");
+            Fail("账号下还没有登记任何设备：需要用 --target <本机调试端口> 登记本机");
+            return kExitNeedRegistration;
         }
     } else {
         auto findDevice = [&]() -> std::string {
