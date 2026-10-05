@@ -87,7 +87,7 @@ void PrintUsage()
            "  --sha256 <hex>       校验 HAP 的 sha256\n"
            "  --acl <permission>   额外加入 Provision ACL 的权限，可重复\n"
            "  --no-browser         不自动打开浏览器，只打印登录链接\n"
-           "  --keep-signed <path> 只签名不安装，签名后的 HAP 存到 path（之后可在终端用 bm install -p 安装）\n"
+           "  --keep-signed <path> 只签名不安装，签名后的安装包（.hap / .app）存到 path（之后可在终端用 bm install -p 安装）\n"
            "  --account            不用鸿蒙调试助手的签名材料，登录账号并用临时证书签名（可换账号）\n"
            "  --udid <udid>        为指定设备签名（配合 --keep-signed，安装另行处理）\n"
            "  -v, --verbose        输出详细日志\n\n"
@@ -866,13 +866,46 @@ int RunInstall(const Options &opts, bool selfInstall)
     if (!ObtainHap(opts, selfInstall, work, hapPath, err)) {
         return Fail(err);
     }
+    // .app：解出各模块（HAP / 应用内 HSP），权限按所有模块合并；按设备类型筛选在知道目标设备之后
+    std::vector<hda::AppModule> modules;
+    const bool isApp = hda::IsAppPackage(hapPath);
+    if (isApp) {
+        if (!hda::ExtractAppModules(hapPath, work + "/modules", "", modules, err)) {
+            return Fail(err);
+        }
+    } else {
+        hda::AppModule single;
+        single.name = "hap";
+        single.moduleType = "entry";
+        single.path = hapPath;
+        modules.push_back(single);
+    }
     hda::HapMeta meta;
-    if (!hda::ReadHapMeta(hapPath, meta, err)) {
+    if (!hda::ReadHapMeta(modules.front().path, meta, err)) {
         return Fail(err);
+    }
+    for (size_t i = 1; i < modules.size(); i++) {
+        hda::HapMeta other;
+        if (!hda::ReadHapMeta(modules[i].path, other, err)) {
+            return Fail(modules[i].name + ": " + err);
+        }
+        for (const std::string &perm : other.requestPermissions) {
+            if (std::find(meta.requestPermissions.begin(), meta.requestPermissions.end(), perm) ==
+                meta.requestPermissions.end()) {
+                meta.requestPermissions.push_back(perm);
+            }
+        }
     }
     const std::vector<std::string> acl = ResolveAcl(meta, opts.extraAcl);
     LogInfo("  bundleName=" + meta.bundleName + " version=" + (meta.versionName.empty() ? "?" : meta.versionName) +
             " ACL=" + std::to_string(acl.size()));
+    if (modules.size() > 1) {
+        std::string names;
+        for (const auto &module : modules) {
+            names += (names.empty() ? "" : "、") + module.name + "（" + module.moduleType + "）";
+        }
+        LogInfo("  .app 模块: " + names);
+    }
     for (const std::string &perm : acl) {
         hda::LogVerbose("  acl: " + perm);
     }
@@ -944,21 +977,86 @@ int RunInstall(const Options &opts, bool selfInstall)
         LogInfo("  UDID=" + udid.substr(0, 8) + "... model=" + model);
     }
 
-    const std::string signedPath = work + "/signed.hap";
+    // 按目标设备类型挑模块：本机是 2in1；经 hdc 时问设备；只给 UDID 时不筛选
+    std::string deviceType;
+    if (viaHdc) {
+        if (session.hdc.Shell("param get const.product.devicetype", out, err)) {
+            deviceType = LastLine(out);
+            deviceType = deviceType == "default" ? "phone" : deviceType;
+        }
+    } else if (opts.udid.empty()) {
+        deviceType = "2in1";
+    }
+    if (modules.size() > 1 && !deviceType.empty() && deviceType.find(' ') == std::string::npos) {
+        std::vector<hda::AppModule> fit;
+        for (const auto &module : modules) {
+            if (module.deviceTypes.empty() ||
+                std::find(module.deviceTypes.begin(), module.deviceTypes.end(), deviceType) != module.deviceTypes.end()) {
+                fit.push_back(module);
+            }
+        }
+        if (fit.empty() || fit.front().moduleType != "entry") {
+            return Fail("这个 .app 没有适用于 " + deviceType + " 设备的模块");
+        }
+        modules = fit;
+    }
+
+    const std::string signedDir = work + "/signed";
+    std::vector<std::string> signedFiles;
+    // 非空：.app 回包并整体签名后的单个包；安装与 --keep-signed 都只交付它
+    std::string signedApp;
     static char nativeBuf[16384];
+    // 所有模块用同一份签名材料（同包名，一个 profile）
+    auto signAll = [&](const std::string &alias, const std::string &keyPwd, const std::string &keystore,
+                       const std::string &cert, const std::string &profile) -> bool {
+        signedFiles.clear();
+        signedApp.clear();
+        if (!hda::MakeDirs(signedDir, 0700)) {
+            err = "create " + signedDir + " failed";
+            return false;
+        }
+        for (const auto &module : modules) {
+            const std::string name = module.path.substr(module.path.find_last_of('/') + 1);
+            // .app 的条目名要和 pack.info 对齐，回包后才能被 bm 认出来；单个 .hap 用临时名即可
+            const std::string output = signedDir + "/" + (isApp ? name : "signed.hap");
+            if (Interrupted(err) ||
+                !NativeOk(HapsigntoolCppSignApp(alias.c_str(), keyPwd.c_str(), keystore.c_str(), keyPwd.c_str(),
+                                                cert.c_str(), profile.c_str(), module.path.c_str(), output.c_str(),
+                                                "SHA256withECDSA", "zip", "1", "9", nativeBuf, sizeof(nativeBuf)),
+                          nativeBuf, "签名 " + name, err)) {
+                return false;
+            }
+            signedFiles.push_back(output);
+        }
+        if (!isApp) {
+            return true;
+        }
+        // bm 安装 .app 时会校验 APP 包签名：把签名后的模块按 pack.info 回包，再对整包 sign-app
+        const std::string packed = work + "/app-unsigned.app";
+        if (!hda::PackApp(hapPath, signedFiles, packed, err)) {
+            return false;
+        }
+        signedApp = work + "/signed.app";
+        return NativeOk(HapsigntoolCppSignApp(alias.c_str(), keyPwd.c_str(), keystore.c_str(), keyPwd.c_str(),
+                                              cert.c_str(), profile.c_str(), packed.c_str(), signedApp.c_str(),
+                                              "SHA256withECDSA", "zip", "1", "9", nativeBuf, sizeof(nativeBuf)),
+                        nativeBuf, "签名 APP 包", err);
+    };
 
     // 签名完成后：只保存（交给终端的 bm），或经 hdc 安装
     auto finish = [&](const std::string &step) -> int {
+        // 只交付一个包文件：.app 输入是回包并整体签名的 .app，单模块是 signed.hap
+        const std::string &built = !signedApp.empty() ? signedApp : signedFiles.front();
         if (!opts.keepSigned.empty()) {
             std::string data;
-            if (!hda::ReadFile(signedPath, data, err) || !hda::WriteFile(opts.keepSigned, data, err, 0644)) {
+            if (!hda::ReadFile(built, data, err) || !hda::WriteFile(opts.keepSigned, data, err, 0644)) {
                 return Fail("保存签名包失败: " + err);
             }
             LogInfo(step + " 已保存签名包: " + opts.keepSigned + "（未安装）");
             return 0;
         }
         LogInfo(step + " 安装 " + meta.bundleName);
-        if (Interrupted(err) || !session.hdc.Install(signedPath, out, err)) {
+        if (Interrupted(err) || !session.hdc.Install(built, out, err)) {
             return Fail("安装失败: " + err);
         }
         hda::LogVerbose(out);
@@ -978,12 +1076,8 @@ int RunInstall(const Options &opts, bool selfInstall)
         const AppResult result = FetchFromApp(meta.bundleName, acl, udid, model, work, app, appErr);
         if (result == AppResult::OK) {
             LogInfo("  账号: " + app.nickName);
-            LogInfo("[4] 签名 HAP");
-            if (Interrupted(err) ||
-                !NativeOk(HapsigntoolCppSignApp(app.keyAlias.c_str(), app.password.c_str(), app.keystore.c_str(),
-                                                app.password.c_str(), app.cert.c_str(), app.profile.c_str(),
-                                                hapPath.c_str(), signedPath.c_str(), "SHA256withECDSA", "zip", "1",
-                                                "9", nativeBuf, sizeof(nativeBuf)), nativeBuf, "签名", err)) {
+            LogInfo("[4] 签名");
+            if (!signAll(app.keyAlias, app.password, app.keystore, app.cert, app.profile)) {
                 return Fail(err);
             }
             return finish("[5]");
@@ -1098,11 +1192,8 @@ int RunInstall(const Options &opts, bool selfInstall)
         return Fail(err);
     }
 
-    LogInfo("[7] 签名 HAP");
-    if (Interrupted(err) ||
-        !NativeOk(HapsigntoolCppSignApp(kKeyAlias, password.c_str(), p12.c_str(), password.c_str(), cerPath.c_str(),
-                                        profilePath.c_str(), hapPath.c_str(), signedPath.c_str(), "SHA256withECDSA",
-                                        "zip", "1", "9", nativeBuf, sizeof(nativeBuf)), nativeBuf, "签名", err)) {
+    LogInfo("[7] 签名");
+    if (!signAll(kKeyAlias, password, p12, cerPath, profilePath)) {
         return Fail(err);
     }
 

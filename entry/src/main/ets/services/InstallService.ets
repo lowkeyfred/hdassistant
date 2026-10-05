@@ -1,4 +1,4 @@
-import { coreHapMetaAsync, execFileOnceAsync } from 'libhdc_napi.so';
+import { coreAppModulesAsync, coreHapMetaAsync, corePackAppAsync, execFileOnceAsync } from 'libhdc_napi.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { Environment, fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -59,10 +59,28 @@ export interface HapMeta {
   background: string;
 }
 
-/** 已复制到沙箱并解析过的安装包 */
+/** 安装包里的一个模块：HAP（entry / feature）或应用内 HSP（shared） */
+export interface AppModuleInfo {
+  name: string;
+  moduleType: string;
+  path: string;
+  /** 支持的设备类型（phone / tablet / 2in1…）；单个 HAP 时为空 = 不限 */
+  deviceTypes: string[];
+}
+
+interface AppModulesResult {
+  isApp: boolean;
+  modules: AppModuleInfo[];
+}
+
+/** 已复制到沙箱并解析过的安装包（.hap 或拆开的 .app） */
 export interface PreparedHap {
   workDir: string;
+  /** 复制进沙箱的原始文件 */
   input: string;
+  /** 要签名安装的模块，entry 在前；单个 HAP 时只有它自己 */
+  modules: AppModuleInfo[];
+  isApp: boolean;
   /** 用户目录里的原始路径（暂存签名包时优先放回同目录），不是用户目录则为空 */
   sourcePath: string;
   fileName: string;
@@ -79,9 +97,13 @@ export interface InstallTarget {
   udid: string;
   /** 远程设备的 API 版本；本机为 0 */
   apiVersion: number;
+  /** 设备类型（phone / tablet / 2in1），.app 按它挑模块；空 = 不筛选 */
+  deviceType: string;
 }
 
-export const LOCAL_TARGET: InstallTarget = { connectKey: '', name: '本机', udid: '', apiVersion: 0 };
+export const LOCAL_TARGET: InstallTarget = {
+  connectKey: '', name: '本机', udid: '', apiVersion: 0, deviceType: '2in1'
+};
 
 export interface InstallContext {
   filesDir: string;
@@ -113,13 +135,33 @@ export class InstallService {
     const workDir: string = `${cacheDir}/install-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     JsonFile.ensureDir(`${workDir}/icon`);
     try {
-      const input: string = `${workDir}/input.hap`;
+      const input: string = `${workDir}/input.pkg`;
       const size: number = InstallService.copyFromUri(uri, input);
       const path: string = InstallService.pathOf(uri);
-      const meta: HapMeta = JSON.parse(await coreHapMetaAsync(input, `${workDir}/icon`)) as HapMeta;
+      // .app：拆出各模块（HAP / 应用内 HSP）；应用名、图标、版本取 entry，权限、受限权限、hnp 合并所有模块
+      const app: AppModulesResult = JSON.parse(await coreAppModulesAsync(input, `${workDir}/modules`)) as AppModulesResult;
+      const modules: AppModuleInfo[] = app.isApp ? app.modules :
+        [{ name: 'hap', moduleType: 'entry', path: input, deviceTypes: [] }];
+      const meta: HapMeta = JSON.parse(await coreHapMetaAsync(modules[0].path, `${workDir}/icon`)) as HapMeta;
+      for (const module of modules.slice(1)) {
+        const other: HapMeta = JSON.parse(await coreHapMetaAsync(module.path, '')) as HapMeta;
+        other.permissions.forEach((perm: string) => {
+          if (!meta.permissions.includes(perm)) {
+            meta.permissions.push(perm);
+          }
+        });
+        other.acl.forEach((perm: string) => {
+          if (!meta.acl.includes(perm)) {
+            meta.acl.push(perm);
+          }
+        });
+        meta.hnp = meta.hnp.concat(other.hnp);
+      }
       return {
         workDir: workDir,
         input: input,
+        modules: modules,
+        isApp: app.isApp,
         sourcePath: path.startsWith('/storage/Users/') ? path : '',
         fileName: path.substring(path.lastIndexOf('/') + 1),
         size: size,
@@ -149,20 +191,50 @@ export class InstallService {
     log(`已登录：${session.nickName}`);
     const material: SigningMaterial =
       await SigningService.ensureMaterial(ctx.filesDir, session, hap.meta.bundleName, hap.meta.acl, device, log);
-    log('签名');
-    const signed: string = `${hap.workDir}/signed.hap`;
-    await SigningService.sign(material, hap.input, signed);
+    const modules: AppModuleInfo[] = InstallService.modulesFor(hap, ctx.target.deviceType);
+    const signedDir: string = `${hap.workDir}/signed`;
+    JsonFile.ensureDir(signedDir);
+    const signed: string[] = [];
+    for (const module of modules) {
+      const name: string = module.path.substring(module.path.lastIndexOf('/') + 1);
+      log(modules.length > 1 ? `签名 ${name}` : '签名');
+      const output: string = `${signedDir}/${hap.isApp ? name : 'signed.hap'}`;
+      await SigningService.sign(material, module.path, output);
+      signed.push(output);
+    }
+    // .app：签完各模块后按 pack.info 回包，再对 APP 整包签一次（bm 安装 .app 会校验 APP 签名）
+    let pkg: string = signed[0];
+    if (hap.isApp) {
+      const packed: string = `${signedDir}/app-unsigned.app`;
+      await corePackAppAsync(hap.input, signed, packed);
+      pkg = `${signedDir}/signed.app`;
+      log('签名 APP 包');
+      await SigningService.sign(material, packed, pkg);
+    }
     if (remote) {
       log(`安装到 ${ctx.target.name}`);
-      await InstallService.hdcInstall(signed, ctx.target.connectKey);
+      await InstallService.hdcInstall([pkg], ctx.target.connectKey);
     } else {
       log('安装到本机');
-      await InstallService.bmInstall(signed, hap.sourcePath, hap.meta.bundleName);
+      await InstallService.bmInstall([pkg], hap.sourcePath, hap.meta.bundleName);
     }
   }
 
+  /** .app 只装支持目标设备类型的模块；没有适用的 entry 时报错 */
+  static modulesFor(hap: PreparedHap, deviceType: string): AppModuleInfo[] {
+    if (!hap.isApp || deviceType.length === 0) {
+      return hap.modules;
+    }
+    const fit: AppModuleInfo[] = hap.modules.filter((module: AppModuleInfo) =>
+      module.deviceTypes.length === 0 || module.deviceTypes.includes(deviceType));
+    if (fit.length === 0 || fit[0].moduleType !== 'entry') {
+      throw new Error(`这个安装包没有适用于 ${deviceType} 设备的模块`);
+    }
+    return fit;
+  }
+
   /** 经 hdc 安装：hdc server 子进程与本应用同沙箱，直接读工作目录里的签名包 */
-  private static async hdcInstall(signed: string, connectKey: string): Promise<void> {
+  private static async hdcInstall(signed: string[], connectKey: string): Promise<void> {
     const output: string = await HdcService.getInstance().install(connectKey, signed);
     hilog.info(DOMAIN, TAG, 'hdc install: %{public}s', output);
     const text: string = output.toLowerCase();
@@ -238,7 +310,12 @@ export class InstallService {
     return record;
   }
 
-  private static async bmInstall(signed: string, sourcePath: string, bundleName: string): Promise<void> {
+  /**
+   * 签名包暂存到用户目录（系统安装服务看不到应用沙箱），再 bm install -p <文件> [<文件>...]。
+   * bm 不认"目录"形态（目录会报 9568269 文件路径无效），所以逐个包文件传；暂存文件名保留
+   * .hap / .app 后缀，bm 靠它区分包类型。
+   */
+  private static async bmInstall(signed: string[], sourcePath: string, bundleName: string): Promise<void> {
     const dirs: string[] = [];
     if (sourcePath.length > 0 && sourcePath.lastIndexOf('/') > 0) {
       dirs.push(sourcePath.substring(0, sourcePath.lastIndexOf('/')));
@@ -250,18 +327,24 @@ export class InstallService {
     }
     const errors: string[] = [];
     for (const dir of dirs) {
-      const staged: string = `${dir}/.hda-install-${Date.now()}-${bundleName}.hap`;
+      const staged: string[] = [];
       try {
         JsonFile.ensureDir(dir);
-        fs.copyFileSync(signed, staged);
+        signed.forEach((file: string, index: number) => {
+          const name: string = file.substring(file.lastIndexOf('/') + 1);
+          const target: string = `${dir}/.hda-install-${Date.now()}-${index}-${bundleName}-${name}`;
+          fs.copyFileSync(file, target);
+          staged.push(target);
+        });
       } catch (err) {
+        InstallService.removeStaged(staged);
         errors.push(`${dir}：${(err as Error).message}`);
         continue;
       }
       try {
         // bm 进程与本应用视角不同，放宽为可读
-        await execFileOnceAsync(TOYBOX, ['chmod', '644', staged], 10000);
-        const result: ShellResult = await LocalShell.bm(['install', '-r', '-p', staged], BM_INSTALL_TIMEOUT_MS);
+        await execFileOnceAsync(TOYBOX, ['chmod', '644'].concat(staged), 10000);
+        const result: ShellResult = await LocalShell.bm(['install', '-r', '-p'].concat(staged), BM_INSTALL_TIMEOUT_MS);
         hilog.info(DOMAIN, TAG, 'bm install code=%{public}d: %{public}s', result.code, result.output);
         const text: string = result.output.toLowerCase();
         if (text.includes('success') && !text.includes('fail') && !text.includes('error')) {
@@ -273,7 +356,7 @@ export class InstallService {
         }
         errors.push(`${dir}：${result.output}`);
       } finally {
-        JsonFile.remove(staged);
+        InstallService.removeStaged(staged);
       }
     }
     throw new Error(`没有可供系统安装服务读取的暂存目录：\n${errors.join('\n')}`);
@@ -329,5 +412,16 @@ export class InstallService {
     } catch (_) {
       // 缓存目录，系统也会清理
     }
+  }
+
+  /** 删除暂存的包文件（removeTree 是 rmdir，删不掉有内容的文件） */
+  private static removeStaged(files: string[]): void {
+    files.forEach((file: string) => {
+      try {
+        fs.unlinkSync(file);
+      } catch (_) {
+        // 装完即删，失败留给系统清理
+      }
+    });
   }
 }

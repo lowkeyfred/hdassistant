@@ -262,6 +262,81 @@ napi_value HapMetaAsync(napi_env env, napi_callback_info info)
     return Queue(env, job, "coreHapMetaAsync");
 }
 
+// coreAppModulesAsync(path, outDir) -> {isApp, modules: [{name, moduleType, path, deviceTypes}]}
+// .app：把各模块（HAP / 应用内 HSP）解到 outDir，entry 在前；不是 .app 时 isApp=false、modules 为空。
+napi_value AppModulesAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string path;
+    std::string outDir;
+    if (argc < 2 || !GetString(env, argv[0], path) || !GetString(env, argv[1], outDir)) {
+        return Reject(env, "coreAppModulesAsync(path, outDir)");
+    }
+    auto *job = new CoreJob();
+    job->run = [path, outDir](std::string &result, std::string &err) {
+        if (!hda::IsAppPackage(path)) {
+            result = Json{{"isApp", false}, {"modules", Json::array()}}.dump();
+            return true;
+        }
+        std::vector<hda::AppModule> modules;
+        if (!hda::ExtractAppModules(path, outDir, "", modules, err)) {
+            return false;
+        }
+        Json list = Json::array();
+        for (const auto &m : modules) {
+            list.push_back(Json{{"name", m.name}, {"moduleType", m.moduleType}, {"path", m.path},
+                                {"deviceTypes", m.deviceTypes}});
+        }
+        result = Json{{"isApp", true}, {"modules", list}}.dump();
+        return true;
+    };
+    return Queue(env, job, "coreAppModulesAsync");
+}
+
+// corePackAppAsync(sourceApp, modules[], outPath) -> "ok"
+// .app：把签名后的模块和原始 pack.info / pac.json 回包成 .app（stored）；调用方还要对整包 sign-app。
+bool GetStringArray(napi_env env, napi_value value, std::vector<std::string> &out)
+{
+    uint32_t length = 0;
+    if (napi_get_array_length(env, value, &length) != napi_ok) {
+        return false;
+    }
+    for (uint32_t i = 0; i < length; i++) {
+        napi_value item = nullptr;
+        std::string text;
+        if (napi_get_element(env, value, i, &item) != napi_ok || !GetString(env, item, text)) {
+            return false;
+        }
+        out.push_back(text);
+    }
+    return true;
+}
+
+napi_value PackAppAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string sourceApp;
+    std::string outPath;
+    std::vector<std::string> modules;
+    if (argc < 3 || !GetString(env, argv[0], sourceApp) || !GetStringArray(env, argv[1], modules) ||
+        !GetString(env, argv[2], outPath)) {
+        return Reject(env, "corePackAppAsync(sourceApp, modules, outPath)");
+    }
+    auto *job = new CoreJob();
+    job->run = [sourceApp, modules, outPath](std::string &result, std::string &err) {
+        if (!hda::PackApp(sourceApp, modules, outPath, err)) {
+            return false;
+        }
+        result = "ok";
+        return true;
+    };
+    return Queue(env, job, "corePackAppAsync");
+}
+
 void CallOnUrl(napi_env env, napi_value callback, void *, void *data)
 {
     auto *url = static_cast<std::string *>(data);
@@ -389,6 +464,8 @@ void HdaCoreRegister(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         {"coreHapMetaAsync", nullptr, HapMetaAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"coreAppModulesAsync", nullptr, AppModulesAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"corePackAppAsync", nullptr, PackAppAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"coreLoginAsync", nullptr, LoginAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"coreCancelLogin", nullptr, CancelLogin, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"coreRefreshSessionAsync", nullptr, RefreshSessionAsync, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -10,7 +10,9 @@ import { HdcService } from '../services/HdcService';
 import { appSettings } from '../services/AppSettings';
 import { TrayDevice, TrayState, TrayStateFile } from '../services/TrayState';
 import { InstallTarget, LOCAL_TARGET } from '../services/InstallService';
-import { PARAM_TARGET, PARAM_TARGET_API, PARAM_TARGET_NAME, PARAM_TARGET_UDID } from '../view/InstallLauncher';
+import {
+  deviceTypeOf, PARAM_TARGET, PARAM_TARGET_API, PARAM_TARGET_NAME, PARAM_TARGET_TYPE, PARAM_TARGET_UDID
+} from '../view/InstallLauncher';
 import { installerImmersive } from './InstallerWindow';
 
 const DOMAIN: number = 0x0000;
@@ -71,7 +73,10 @@ export default class InstallerAbility extends UIAbility {
     if (device === undefined || device.state !== 'connected' || device.udid.length === 0) {
       return LOCAL_TARGET;
     }
-    return { connectKey: device.target, name: device.name, udid: device.udid, apiVersion: device.apiVersion };
+    return {
+      connectKey: device.target, name: device.name, udid: device.udid, apiVersion: device.apiVersion,
+      deviceType: deviceTypeOf(device.kind)
+    };
   }
 
   private accept(want: Want): void {
@@ -83,7 +88,8 @@ export default class InstallerAbility extends UIAbility {
       connectKey: connectKey,
       name: (params[PARAM_TARGET_NAME] as string | undefined) ?? connectKey,
       udid: (params[PARAM_TARGET_UDID] as string | undefined) ?? '',
-      apiVersion: (params[PARAM_TARGET_API] as number | undefined) ?? 0
+      apiVersion: (params[PARAM_TARGET_API] as number | undefined) ?? 0,
+      deviceType: (params[PARAM_TARGET_TYPE] as string | undefined) ?? ''
     } : this.trayTarget();
     hilog.info(DOMAIN, TAG, 'received %{public}s for %{public}s', uri.length > 0 ? 'file' : 'nothing',
       connectKey.length > 0 ? 'remote' : 'local');

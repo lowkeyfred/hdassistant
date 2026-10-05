@@ -3,6 +3,7 @@ import { AppColor, FontSize, IconSize, Radius, Spacing } from '../common/DesignT
 import { CheckAction, CheckItem, CheckState } from '../services/PreflightService';
 import { InstallerStore, InstallTask, TaskState } from '../viewmodel/InstallerStore';
 import { LoginSheet, loginSheetOptions } from '../view/LoginSheet';
+import { AppModuleInfo } from '../services/InstallService';
 import { HnpPanel } from '../view/HnpPanel';
 import { PermissionRow } from '../view/PermissionRow';
 import { WindowEnv } from '../common/WindowEnv';
@@ -36,7 +37,7 @@ struct Installer {
           SymbolGlyph($r('sys.symbol.doc_plaintext'))
             .fontSize(48)
             .fontColor([AppColor.textTertiary])
-          Text('在文件管理器中双击 .hap 文件即可安装到本机')
+          Text('在文件管理器中双击 .hap 或 .app 文件即可安装到本机')
             .fontSize(FontSize.body1)
             .fontColor(AppColor.textSecondary)
         }
@@ -130,6 +131,23 @@ struct Installer {
     Column() {
       Column({ space: Spacing.lg }) {
           this.header(task)
+          if (task.hap !== undefined && task.hap.isApp) {
+            Row({ space: Spacing.sm }) {
+              SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+                .fontSize(IconSize.sm)
+                .fontColor([AppColor.textSecondary])
+              Text(this.moduleSummary(task))
+                .fontSize(FontSize.body2)
+                .fontColor(AppColor.textSecondary)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: Spacing.md, right: Spacing.md, top: Spacing.sm, bottom: Spacing.sm })
+            .borderRadius(Radius.md)
+            .backgroundColor(AppColor.bgSurface)
+          }
           if (task.state === TaskState.PREPARING) {
             Row({ space: Spacing.sm }) {
               LoadingProgress()
@@ -527,6 +545,19 @@ struct Installer {
       return AppColor.accent;
     }
     return AppColor.textTertiary;
+  }
+
+  /** .app：列出模块，标出共享库与不适用于目标设备、不会安装的模块 */
+  private moduleSummary(task: InstallTask): string {
+    const modules: AppModuleInfo[] = task.hap?.modules ?? [];
+    const type: string = task.target.deviceType;
+    const names: string[] = modules.map((module: AppModuleInfo) => {
+      const name: string = module.name.replace(/-default$/, '');
+      const kind: string = module.moduleType === 'shared' ? '共享库' : module.moduleType;
+      const skipped: boolean = type.length > 0 && module.deviceTypes.length > 0 && !module.deviceTypes.includes(type);
+      return `${name}（${kind}${skipped ? '，不适用于此设备' : ''}）`;
+    });
+    return `.app 安装包，${modules.length} 个模块：${names.join('、')}`;
   }
 
   private formatSize(bytes: number): string {

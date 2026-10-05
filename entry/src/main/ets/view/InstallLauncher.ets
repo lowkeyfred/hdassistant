@@ -8,9 +8,11 @@ export const PARAM_TARGET: string = 'hda.target';
 export const PARAM_TARGET_NAME: string = 'hda.targetName';
 export const PARAM_TARGET_UDID: string = 'hda.udid';
 export const PARAM_TARGET_API: string = 'hda.api';
+/** 设备类型（phone / tablet / 2in1），.app 按它挑模块 */
+export const PARAM_TARGET_TYPE: string = 'hda.deviceType';
 
 /**
- * 选择 HAP 后打开安装器窗口（与双击 .hap 同一套界面）。
+ * 选择 HAP / .app 后打开安装器窗口（与双击安装包同一套界面）。
  * 当前设备是已连接的远程设备时装到它上面，否则装到本机。
  */
 export async function pickAndInstall(context: common.UIAbilityContext, store: ShellStore): Promise<void> {
@@ -18,7 +20,7 @@ export async function pickAndInstall(context: common.UIAbilityContext, store: Sh
   try {
     uris = await new picker.DocumentViewPicker(context).select({
       maxSelectNumber: 1,
-      fileSuffixFilters: ['HAP 安装包|.hap']
+      fileSuffixFilters: ['安装包|.hap,.app']
     });
   } catch (_) {
     return;
@@ -39,7 +41,8 @@ export async function pickAndInstall(context: common.UIAbilityContext, store: Sh
       'hda.target': device.target,
       'hda.targetName': device.name,
       'hda.udid': overview?.udid ?? '',
-      'hda.api': Number(overview?.apiVersion ?? '0') || 0
+      'hda.api': Number(overview?.apiVersion ?? '0') || 0,
+      'hda.deviceType': deviceTypeOf(device.kind)
     };
   }
   try {
@@ -54,4 +57,9 @@ export function installLabel(store: ShellStore): string {
   const device: DeviceInfo | undefined = store.currentDevice;
   return device !== undefined && !device.id.startsWith('127.0.0.1:') && device.state === ConnState.CONNECTED ?
     '安装 HAP 到此设备' : '安装 HAP 到本机';
+}
+
+/** DeviceKind → module.json 的 deviceTypes 取值 */
+export function deviceTypeOf(kind: string): string {
+  return kind === 'pc' ? '2in1' : kind;
 }

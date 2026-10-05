@@ -159,6 +159,28 @@ struct HapMeta {
 
 bool ReadHapMeta(const std::string &hapPath, HapMeta &meta, std::string &err);
 
+// ---------------------------------------------------------------- .app (multi-module package)
+// An .app is a zip with pack.info at the root and the modules (<name>.hap / <name>.hsp) next to it.
+struct AppModule {
+    std::string name;        // package name from pack.info, e.g. "entry-default"
+    std::string moduleType;  // entry / feature / shared (shared = in-app HSP)
+    std::string path;        // extracted file
+    std::vector<std::string> deviceTypes;
+};
+
+bool IsAppPackage(const std::string &path);
+
+// Extracts the modules that support deviceType ("" = all) into outDir, entry modules first.
+// Fails when no entry module supports the device type.
+bool ExtractAppModules(const std::string &appPath, const std::string &outDir, const std::string &deviceType,
+                       std::vector<AppModule> &modules, std::string &err);
+
+// Repacks the signed modules together with the original pack.info / pac.json into outPath (.app, all
+// entries stored). bm verifies the APP package signature itself, so the caller still has to run
+// sign-app on the result before installing it.
+bool PackApp(const std::string &sourceApp, const std::vector<std::string> &moduleFiles,
+             const std::string &outPath, std::string &err);
+
 // Display info resolved through resources.index (RestoolV2 and the older format).
 struct HapAppInfo {
     std::string label;          // zh_CN preferred, then the base config; "" when unresolved

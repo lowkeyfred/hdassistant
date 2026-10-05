@@ -117,22 +117,31 @@ export class HdcService {
   }
 
   /**
-   * 安装本应用沙箱里的 HAP：先传到设备的 /data/local/tmp，再在设备上 `bm install -p`。
+   * 安装本应用沙箱里的签名包（单个 .hap，或回包并整体签名的 .app）：传到设备 /data/local/tmp
+   * 下一个目录，再在设备上 `bm install -p <文件> [<文件>...]` 装。bm 不认"目录"形态（目录会报
+   * 9568269），所以要逐个包文件传。
    * 不用 `hdc install`：它失败时只输出「AppMod finish」，没有 bm 的错误码与原因。
    */
-  async install(target: string, hapPath: string): Promise<string> {
+  async install(target: string, files: string[]): Promise<string> {
     await this.ensureServer();
-    const remote: string = `/data/local/tmp/hda_install_${Date.now()}.hap`;
-    const sent: string = await this.send(target, hapPath, remote);
-    if (!sent.toLowerCase().includes('finish') || sent.includes('[Fail]')) {
-      return sent;
-    }
+    const remoteDir: string = `/data/local/tmp/hda_install_${Date.now()}`;
+    await this.shell(target, `mkdir -p ${remoteDir}`);
     try {
-      return await this.shell(target, `bm install -r -p ${remote}`);
+      const remote: string[] = [];
+      for (const file of files) {
+        const path: string = `${remoteDir}/${file.substring(file.lastIndexOf('/') + 1)}`;
+        const sent: string = await this.send(target, file, path);
+        if (!sent.toLowerCase().includes('finish') || sent.includes('[Fail]')) {
+          return sent;
+        }
+        remote.push(path);
+      }
+      return await this.shell(target, `bm install -r -p ${remote.join(' ')}`);
     } finally {
-      await this.shell(target, `rm -f ${remote}`);
+      await this.shell(target, `rm -rf ${remoteDir}`);
     }
   }
+
 
   /**
    * 设备文件 → 本应用沙箱。bundle 非空时以该调试应用的沙箱视角（hdc -b），remote 为沙箱内相对路径。

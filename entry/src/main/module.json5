@@ -129,7 +129,7 @@
       },
       {
         // 安装器：双击 .hap（文件关联）或主窗口「安装 HAP」打开，只装到本机。
-        // singleton：再次双击只追加到队列；只声明 openharmony.hap，不接管其他文件类型。
+        // singleton：再次双击只追加到队列；只声明 .hap 与 .app，不接管其他文件类型。
         "name": "InstallerAbility",
         "srcEntry": "./ets/installer/InstallerAbility.ets",
         "description": "$string:InstallerAbility_desc",
@@ -159,6 +159,12 @@
               {
                 "scheme": "file",
                 "type": "openharmony.hap",
+                "linkFeature": "FileOpen"
+              },
+              {
+                // .app：自定义类型，见 resources/rawfile/arkdata/utd/utd.json5
+                "scheme": "file",
+                "type": "com.hdassistant.app.app-package",
                 "linkFeature": "FileOpen"
               }
             ]

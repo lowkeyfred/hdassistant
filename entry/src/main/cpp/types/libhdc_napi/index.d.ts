@@ -48,6 +48,19 @@ export const signingSignAppAsync: (keyAlias: string, keyPwd: string, keystoreFil
 export const coreHapMetaAsync: (hapPath: string, iconDir: string) => Promise<string>;
 
 /**
+ * .app（多模块安装包）：把各模块（HAP / 应用内 HSP）解到 outDir，entry 在前。
+ * 返回 JSON：{isApp, modules: [{name, moduleType, path, deviceTypes}]}；不是 .app 时 isApp=false。
+ */
+export const coreAppModulesAsync: (path: string, outDir: string) => Promise<string>;
+
+/**
+ * .app：把签名后的模块（modules，entry 在前）与原始 pack.info / pac.json 回包成 outPath。
+ * bm 安装 .app 还要校验 APP 包签名，调用方随后要用同一份材料对 outPath 再签一次。
+ * 成功返回 "ok"，失败抛错。
+ */
+export const corePackAppAsync: (sourceApp: string, modules: string[], outPath: string) => Promise<string>;
+
+/**
  * DevEco 浏览器登录：本地监听回调端口，拿到登录链接后调用 onUrl（由调用方打开浏览器），
  * 完成后 → `{userId, nickName, teamId, accessToken, jwtToken}`。同一时间只能有一个登录。
  */

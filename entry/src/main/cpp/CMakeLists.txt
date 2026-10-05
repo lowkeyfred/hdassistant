@@ -140,3 +140,8 @@ target_include_directories(hdc_child PRIVATE
 target_link_libraries(hdc_child PRIVATE
   hdc_core
 )
+
+# hdc_libusb 那条规避同样适用于 hdc_child：全新配置时 hvigor 会把它的输出目录当成库目录，
+# sync 时先删再拷自己，报 ENOENT 后整个构建失败。产物放到 CMake 的 binary dir 避开。
+set_target_properties(hdc_child PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_target_properties(hdc_napi PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

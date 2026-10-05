@@ -1,0 +1,13 @@
+{
+  // .app（多模块安装包：HAP + 应用内 HSP + pack.info）没有系统预置类型，在这里声明，安装器据此接管双击
+  "UniformDataTypeDeclarations": [
+    {
+      "TypeId": "com.hdassistant.app.app-package",
+      "BelongingToTypes": ["openharmony.package"],
+      "FilenameExtensions": [".app"],
+      "MIMETypes": ["application/x-openharmony-app"],
+      "Description": "HarmonyOS app package",
+      "ReferenceURL": ""
+    }
+  ]
+}

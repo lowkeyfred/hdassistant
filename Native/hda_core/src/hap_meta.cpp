@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <sys/stat.h>
 
 #include <zlib.h>
 
@@ -43,7 +45,7 @@ bool ReadZipEntry(const std::string &zipPath, const char *entry, std::string &ou
         unzCloseCurrentFile(zip);
         if (n < 0) {
             err = std::string("read ") + entry + " failed";
-        } else if (out.size() > kMaxModuleJsonBytes) {
+        } else if (out.size() > limit) {
             err = std::string(entry) + " too large";
         } else {
             ok = true;
@@ -406,7 +408,9 @@ bool ReadHapAppInfo(const std::string &hapPath, const std::string &outDir, HapAp
 
 // ---- .hnp（一个 zip）：在内存里读中央目录，hnp.json 用 zlib 解压 ----
 
-const size_t kMaxHnpBytes = 512u * 1024u * 1024u;
+const size_t kMaxHnpBytes = static_cast<size_t>(512) * 1024 * 1024;
+// .app 里单个模块（HAP / HSP）的上限
+const size_t kMaxModuleBytes = static_cast<size_t>(2048) * 1024 * 1024;
 
 uint32_t Le32(const std::string &d, size_t off)
 {
@@ -585,6 +589,300 @@ bool ReadHapMeta(const std::string &hapPath, HapMeta &meta, std::string &err)
         return false;
     }
     return true;
+}
+
+bool IsAppPackage(const std::string &path)
+{
+    std::string data;
+    std::string ignored;
+    return !ReadZipEntry(path, "module.json", data, ignored) && ReadZipEntry(path, "pack.info", data, ignored);
+}
+
+bool ExtractAppModules(const std::string &appPath, const std::string &outDir, const std::string &deviceType,
+                       std::vector<AppModule> &modules, std::string &err)
+{
+    modules.clear();
+    std::string text;
+    Json root;
+    if (!ReadZipEntry(appPath, "pack.info", text, err) || !ParseJson(text, root) || !root.is_object()) {
+        if (err.empty()) {
+            err = "pack.info is not valid JSON";
+        }
+        return false;
+    }
+    auto packages = root.find("packages");
+    if (packages == root.end() || !packages->is_array()) {
+        err = "pack.info has no packages";
+        return false;
+    }
+    if (!MakeDirs(outDir, 0700)) {
+        err = "create " + outDir + " failed";
+        return false;
+    }
+    std::vector<std::string> skipped;
+    for (const auto &item : *packages) {
+        AppModule module;
+        module.name = JsonStr(item, "name");
+        module.moduleType = JsonStr(item, "moduleType");
+        auto types = item.find("deviceType");
+        if (types != item.end() && types->is_array()) {
+            for (const auto &type : *types) {
+                if (type.is_string()) {
+                    module.deviceTypes.push_back(type.get<std::string>());
+                }
+            }
+        }
+        if (module.name.empty()) {
+            continue;
+        }
+        if (!deviceType.empty() && std::find(module.deviceTypes.begin(), module.deviceTypes.end(), deviceType) ==
+                                       module.deviceTypes.end()) {
+            skipped.push_back(module.name);
+            continue;
+        }
+        const std::vector<std::string> names = module.moduleType == "shared" ?
+            std::vector<std::string>{module.name + ".hsp", module.name + ".hap"} :
+            std::vector<std::string>{module.name + ".hap", module.name + ".hsp"};
+        std::string data;
+        std::string fileName;
+        for (const auto &name : names) {
+            std::string ignored;
+            if (ReadZipEntry(appPath, name.c_str(), data, ignored, kMaxModuleBytes)) {
+                fileName = name;
+                break;
+            }
+        }
+        if (fileName.empty()) {
+            err = "pack.info lists " + module.name + " but the .app does not contain it";
+            return false;
+        }
+        module.path = outDir + "/" + fileName;
+        if (!WriteFile(module.path, data, err, 0644)) {
+            return false;
+        }
+        modules.push_back(module);
+    }
+    std::stable_sort(modules.begin(), modules.end(), [](const AppModule &a, const AppModule &b) {
+        return (a.moduleType == "entry") > (b.moduleType == "entry");
+    });
+    if (modules.empty() || modules.front().moduleType != "entry") {
+        err = deviceType.empty() ? "the .app has no entry module" :
+            "the .app has no entry module for device type " + deviceType;
+        return false;
+    }
+    return true;
+}
+
+// ---- .app 回包：把签名后的模块和原始 pack.info / pac.json 打成 stored zip ----
+namespace {
+
+void PutLe16(std::string &out, uint32_t value)
+{
+    out.push_back(static_cast<char>(value & 0xff));
+    out.push_back(static_cast<char>((value >> 8) & 0xff));
+}
+
+void PutLe32(std::string &out, uint32_t value)
+{
+    for (int i = 0; i < 4; i++) {
+        out.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+    }
+}
+
+// 逐块读文件算 CRC32 与大小：模块可达上百 MB，不整个读进内存
+bool FileCrc32(const std::string &path, uint32_t &crc, uint32_t &size, std::string &err)
+{
+    FILE *in = fopen(path.c_str(), "rb");
+    if (in == nullptr) {
+        err = "open " + path + " failed";
+        return false;
+    }
+    std::vector<char> buffer(256 * 1024);
+    crc = crc32(0L, Z_NULL, 0);
+    size = 0;
+    for (;;) {
+        const size_t n = fread(buffer.data(), 1, buffer.size(), in);
+        if (n > 0) {
+            crc = crc32(crc, reinterpret_cast<const Bytef *>(buffer.data()), static_cast<uInt>(n));
+            size += static_cast<uint32_t>(n);
+            if (size < n) {
+                fclose(in);
+                err = path + " is too large for a zip entry";
+                return false;
+            }
+        }
+        if (n < buffer.size()) {
+            const bool bad = ferror(in) != 0;
+            fclose(in);
+            if (bad) {
+                err = "read " + path + " failed";
+                return false;
+            }
+            return true;
+        }
+    }
+}
+
+bool FileAppendTo(FILE *out, const std::string &path, std::string &err)
+{
+    FILE *in = fopen(path.c_str(), "rb");
+    if (in == nullptr) {
+        err = "open " + path + " failed";
+        return false;
+    }
+    std::vector<char> buffer(256 * 1024);
+    for (;;) {
+        const size_t n = fread(buffer.data(), 1, buffer.size(), in);
+        if (n > 0 && fwrite(buffer.data(), 1, n, out) != n) {
+            fclose(in);
+            err = "write failed";
+            return false;
+        }
+        if (n < buffer.size()) {
+            const bool bad = ferror(in) != 0;
+            fclose(in);
+            if (bad) {
+                err = "read " + path + " failed";
+                return false;
+            }
+            return true;
+        }
+    }
+}
+
+} // namespace
+
+bool PackApp(const std::string &sourceApp, const std::vector<std::string> &moduleFiles,
+             const std::string &outPath, std::string &err)
+{
+    if (moduleFiles.empty()) {
+        err = "no module to pack";
+        return false;
+    }
+    std::string packInfo;
+    if (!ReadZipEntry(sourceApp, "pack.info", packInfo, err)) {
+        return false;
+    }
+    std::string pacJson;
+    std::string ignored;
+    if (!ReadZipEntry(sourceApp, "pac.json", pacJson, ignored)) {
+        pacJson = "{\"dataProcess\":[],\"specialAPIs\":[]}";
+    }
+    struct Item {
+        std::string name;
+        std::string file;         // 文件条目：签名后的模块
+        const std::string *data;  // 内存条目：pack.info / pac.json
+    };
+    std::vector<Item> items;
+    for (const std::string &file : moduleFiles) {
+        Item item;
+        item.name = file.substr(file.find_last_of('/') + 1);
+        item.file = file;
+        item.data = nullptr;
+        items.push_back(item);
+    }
+    items.push_back(Item{"pack.info", "", &packInfo});
+    items.push_back(Item{"pac.json", "", &pacJson});
+
+    const uint16_t dosDate = 0x0021;  // 1980-01-01，与打包工具一致
+    FILE *out = fopen(outPath.c_str(), "wb");
+    if (out == nullptr) {
+        err = "create " + outPath + " failed";
+        return false;
+    }
+    bool ok = true;
+    std::string central;
+    for (const Item &item : items) {
+        if (item.name.empty() || item.name.size() > 0xffff) {
+            err = "bad zip entry name: " + item.name;
+            ok = false;
+            break;
+        }
+        uint32_t crc = 0;
+        uint32_t size = 0;
+        if (item.data != nullptr) {
+            size = static_cast<uint32_t>(item.data->size());
+            crc = crc32(0L, Z_NULL, 0);
+            if (size > 0) {
+                crc = crc32(crc, reinterpret_cast<const Bytef *>(item.data->data()), static_cast<uInt>(size));
+            }
+        } else if (!FileCrc32(item.file, crc, size, err)) {
+            ok = false;
+            break;
+        }
+        const uint32_t offset = static_cast<uint32_t>(ftell(out));
+        std::string header;
+        PutLe32(header, 0x04034b50);   // local file header
+        PutLe16(header, 20);           // version needed
+        PutLe16(header, 0);            // flags
+        PutLe16(header, 0);            // method: stored
+        PutLe16(header, 0);            // time
+        PutLe16(header, dosDate);
+        PutLe32(header, crc);
+        PutLe32(header, size);
+        PutLe32(header, size);
+        PutLe16(header, static_cast<uint32_t>(item.name.size()));
+        PutLe16(header, 0);            // extra length
+        header += item.name;
+        bool written = fwrite(header.data(), 1, header.size(), out) == header.size();
+        if (written && item.data != nullptr) {
+            written = size == 0 || fwrite(item.data->data(), 1, size, out) == size;
+        } else if (written && !FileAppendTo(out, item.file, err)) {
+            written = false;
+        }
+        if (!written) {
+            if (err.empty()) {
+                err = "write " + outPath + " failed";
+            }
+            ok = false;
+            break;
+        }
+        std::string entry;
+        PutLe32(entry, 0x02014b50);    // central directory header
+        PutLe16(entry, 20);            // version made by
+        PutLe16(entry, 20);            // version needed
+        PutLe16(entry, 0);             // flags
+        PutLe16(entry, 0);             // method
+        PutLe16(entry, 0);             // time
+        PutLe16(entry, dosDate);
+        PutLe32(entry, crc);
+        PutLe32(entry, size);
+        PutLe32(entry, size);
+        PutLe16(entry, static_cast<uint32_t>(item.name.size()));
+        PutLe16(entry, 0);             // extra
+        PutLe16(entry, 0);             // comment
+        PutLe16(entry, 0);             // disk start
+        PutLe16(entry, 0);             // internal attrs
+        PutLe32(entry, 0);             // external attrs
+        PutLe32(entry, offset);
+        entry += item.name;
+        central += entry;
+    }
+    if (ok) {
+        const uint32_t centralOffset = static_cast<uint32_t>(ftell(out));
+        std::string end;
+        PutLe32(end, 0x06054b50);      // end of central directory
+        PutLe16(end, 0);
+        PutLe16(end, 0);
+        PutLe16(end, static_cast<uint32_t>(items.size()));
+        PutLe16(end, static_cast<uint32_t>(items.size()));
+        PutLe32(end, static_cast<uint32_t>(central.size()));
+        PutLe32(end, centralOffset);
+        PutLe16(end, 0);
+        if (fwrite(central.data(), 1, central.size(), out) != central.size() ||
+            fwrite(end.data(), 1, end.size(), out) != end.size()) {
+            err = "write " + outPath + " failed";
+            ok = false;
+        }
+    }
+    if (fclose(out) != 0 && ok) {
+        err = "close " + outPath + " failed";
+        ok = false;
+    }
+    if (ok) {
+        chmod(outPath.c_str(), 0644);
+    }
+    return ok;
 }
 
 } // namespace hda
