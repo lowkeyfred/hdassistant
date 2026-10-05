@@ -34,8 +34,15 @@ for arg in "$@"; do
 done
 [ -n "${HDA_HDC_TARGET:-}" ] && exec "$BIN" "$@"
 
+# 只交付一个签名包：.app 的每个模块先签好，再回包成 .app 并对 APP 整体签名，bm install -p 装它。
+# bm 靠扩展名区分包类型，暂存文件名要和输入的包类型一致。
 stage_dir="$HOME/Download/hda-cli"
 staged="$stage_dir/signed-$$.hap"
+for arg in "$@"; do
+  case "$arg" in
+    *.app) staged="$stage_dir/signed-$$.app" ;;
+  esac
+done
 mkdir -p "$stage_dir" || { printf 'hda: 无法创建 %s\n' "$stage_dir" >&2; exit 1; }
 trap 'rm -f "$staged"; rmdir "$stage_dir" 2>/dev/null' EXIT INT TERM
 
@@ -51,6 +58,7 @@ ask_port() {
 }
 
 sign() {
+  rm -f "$staged"
   "$BIN" "$@" --keep-signed "$staged"
 }
 
