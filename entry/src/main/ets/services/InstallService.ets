@@ -135,9 +135,14 @@ export class InstallService {
     const workDir: string = `${cacheDir}/install-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     JsonFile.ensureDir(`${workDir}/icon`);
     try {
-      const input: string = `${workDir}/input.pkg`;
-      const size: number = InstallService.copyFromUri(uri, input);
       const path: string = InstallService.pathOf(uri);
+      // 签名工具按"输入文件后缀"决定要不要做代码签名（只认 hap / hsp / hqf，见
+      // hapsigntool_cpp 的 CodeSigning::SUPPORT_FILE_FORM）。复制成 input.pkg 会让带原生库的
+      // 包静默跳过代码签名，安装时报 9568393，所以保留原后缀。
+      const lower: string = path.toLowerCase();
+      const suffix: string = lower.endsWith('.hsp') ? '.hsp' : (lower.endsWith('.app') ? '.app' : '.hap');
+      const input: string = `${workDir}/input${suffix}`;
+      const size: number = InstallService.copyFromUri(uri, input);
       // .app：拆出各模块（HAP / 应用内 HSP）；应用名、图标、版本取 entry，权限、受限权限、hnp 合并所有模块
       const app: AppModulesResult = JSON.parse(await coreAppModulesAsync(input, `${workDir}/modules`)) as AppModulesResult;
       const modules: AppModuleInfo[] = app.isApp ? app.modules :
