@@ -7,11 +7,13 @@
 #   hda --help
 #
 # bm 只能由终端的 shell 直接调用：经过自签名程序（hda-cli-aarch64）派生的 bm 一律失败。所以
-# hda-cli-aarch64 只负责签名（--keep-signed），bm install 由本脚本执行。bm 把路径交给系统包管理
-# 服务，它看不到终端沙箱，签名包暂存在 ~/Download/hda-cli。
+# 有可用 bm 时由本脚本先让 hda-cli-aarch64 签名（--keep-signed）再调用 bm install；当当前终端
+# 或机型无法直接调用 bm（如非系统 shell / 缺少 ALLOW_USE_BM）时，自动读取 persist.hdc.port
+# 并回退到 hda-cli-aarch64 内置 hdc 安装。bm 把路径交给系统包管理服务，它看不到终端沙箱，
+# 签名包暂存在 ~/Download/hda-cli。
 #
 # 签名配置要包含这台电脑：不知道本机 UDID（终端读不到）时，用账号下全部已登记的设备；本机还没
-# 登记时询问调试端口，经 hdc 取 UDID 并登记后重试。
+# 登记时读取 persist.hdc.port，经 hdc 取 UDID 并登记后重试。
 #
 # Env: HDA_CLI（hda-cli-aarch64 的路径，默认与本脚本同目录）、HDA_TMPDIR、HDA_HDC_TARGET
 set -u
@@ -29,10 +31,48 @@ case "${1:-}" in
 esac
 for arg in "$@"; do
   case "$arg" in
-    --target | --keep-signed) exec "$BIN" "$@" ;;  # 经 hdc 安装，或调用方自己处理签名包
+    --target | --target=* | --keep-signed | --keep-signed=* | --help | -h)
+      exec "$BIN" "$@"  # 经 hdc 安装、调用方自己处理签名包，或查看帮助
+      ;;
   esac
 done
 [ -n "${HDA_HDC_TARGET:-}" ] && exec "$BIN" "$@"
+
+# 端口随无线调试变化，每次登记/重试或 hdc 兜底时重新读取，不猜测也不要求手动输入。
+detect_port() {
+  port=$(/system/bin/param get persist.hdc.port 2>/dev/null) || port=''
+  port=$(printf '%s' "$port" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  case "$port" in
+    ''|*[!0-9]*) port='' ;;
+    *)
+      if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        port=''
+      fi
+      ;;
+  esac
+  if [ -z "$port" ]; then
+    echo '无法读取本机调试端口：请在设置中开启开发者模式和无线调试，然后重新执行命令。' >&2
+    return 1
+  fi
+  echo "已识别本机调试端口 $port；请在调试授权弹窗中确认信任。" >&2
+}
+
+bm_usable() {
+  command -v bm >/dev/null 2>&1 || return 1
+  bm_probe=$(bm -h 2>&1)
+  bm_rc=$?
+  case "$bm_probe" in
+    *'failed to execute your command'* | *'not found'* | *'Permission denied'*) return 1 ;;
+  esac
+  [ "$bm_rc" = 0 ] || [ -n "$bm_probe" ]
+}
+
+# 有可用 bm 走 bm；当前终端或机型无法直接执行 bm 时，直接由本机 hdc 兜底安装。
+if ! bm_usable; then
+  echo '当前终端无法直接调用 bm，自动切换为本机 hdc 安装。' >&2
+  detect_port || exit 1
+  exec "$BIN" "$@" --target "$port"
+fi
 
 # 只交付一个签名包：.app 的每个模块先签好，再回包成 .app 并对 APP 整体签名，bm install -p 装它。
 # bm 靠扩展名区分包类型，暂存文件名要和输入的包类型一致。
@@ -44,28 +84,19 @@ for arg in "$@"; do
   esac
 done
 mkdir -p "$stage_dir" || { printf 'hda: 无法创建 %s\n' "$stage_dir" >&2; exit 1; }
-trap 'rm -f "$staged"; rmdir "$stage_dir" 2>/dev/null' EXIT INT TERM
-
-# 询问本机调试端口（管道执行时从终端读）
-ask_port() {
-  (: </dev/tty) 2>/dev/null || return 1
-  echo "" >/dev/tty
-  echo "需要把这台电脑登记到开发者账号（只需一次）：" >/dev/tty
-  echo "  打开 设置 > 系统 > 开发者选项 > 无线调试，记下显示的端口" >/dev/tty
-  printf '请输入调试端口（直接回车取消）: ' >/dev/tty
-  read -r port </dev/tty || port=""
-  [ -n "$port" ]
-}
+HDA_INSTALL_RECEIPT="$stage_dir/receipt-$$"
+export HDA_INSTALL_RECEIPT
+trap 'rm -f "$staged" "$HDA_INSTALL_RECEIPT"; rmdir "$stage_dir" 2>/dev/null' EXIT INT TERM
 
 sign() {
-  rm -f "$staged"
+  rm -f "$staged" "$HDA_INSTALL_RECEIPT"
   "$BIN" "$@" --keep-signed "$staged"
 }
 
 sign "$@"
 status=$?
 if [ "$status" = "$EXIT_NEED_REGISTRATION" ]; then
-  ask_port || exit 1
+  detect_port || exit 1
   sign "$@" --target "$port" || exit $?
 elif [ "$status" != 0 ]; then
   exit "$status"
@@ -82,8 +113,33 @@ bm_install() {
 }
 
 bm_install && exit 0
+# bm 实际执行被拒绝时，改用本机 hdc 安装已签好的包作为兜底
+case "$out" in
+  *'failed to execute your command'* | *'not found'* | *'Permission denied'*)
+    echo 'bm 调用失败，自动切换为本机 hdc 安装。' >&2
+    if detect_port; then
+      "$BIN" install "$staged" --target "$port" && exit 0
+      if [ "$(cat "$HDA_INSTALL_RECEIPT" 2>/dev/null)" = cached ]; then
+        "$BIN" "$@" --resign --refresh-signing --target "$port" && exit 0
+      elif [ ! -s "$TMP_DIR/local-udid" ]; then
+        "$BIN" "$@" --target "$port" && exit 0
+      fi
+    fi
+    exit 1
+    ;;
+esac
+# 只有缓存签名配置被安装服务拒绝时才重新申请；原签名包失败不自动改变签名。
+if [ "$(cat "$HDA_INSTALL_RECEIPT" 2>/dev/null)" = cached ]; then
+  case "$out" in
+    *signature*|*Signature*|*certificate*|*Certificate*|*profile*|*provision*|*9568320*|*9568393*|*9568448*)
+      echo '缓存签名配置被拒绝，重新申请后重试一次。'
+      sign "$@" --resign --refresh-signing && bm_install && exit 0
+      exit 1
+      ;;
+  esac
+fi
 # 不知道本机 UDID 时签名配置按账号设备生成，失败多半是这台电脑还没登记
-if [ ! -s "$TMP_DIR/local-udid" ] && ask_port; then
+if [ ! -s "$TMP_DIR/local-udid" ] && detect_port; then
   sign "$@" --target "$port" && bm_install && exit 0
 fi
 printf 'hda: bm 安装失败\n' >&2
