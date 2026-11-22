@@ -14,6 +14,7 @@ import { DeviceControl, Screenshot } from '../services/DeviceControl';
 import { FileBrowser, LogSession } from './DeviceTools';
 import { AppDataService } from '../services/AppDataService';
 import { JsonFile } from '../common/JsonFile';
+import { LocalShell } from '../services/LocalShell';
 
 /** 应用列表筛选 */
 export enum AppFilter {
@@ -65,6 +66,8 @@ export class ShellStore {
   /** 本次运行中的截图（所有设备，新的在前） */
   @Trace screenshots: Screenshot[] = [];
   @Trace shooting: boolean = false;
+  @Trace screenUnavailable: Map<string, string> = new Map<string, string>();
+  @Trace previewShots: Map<string, Screenshot> = new Map<string, Screenshot>();
   /** 当前设备的日志与文件浏览（切换设备时重置） */
   readonly logs: LogSession = new LogSession();
   readonly files: FileBrowser = new FileBrowser();
@@ -218,7 +221,9 @@ export class ShellStore {
   start(filesDir: string, cacheDir: string): void {
     this.filesDir = filesDir;
     this.cacheDir = cacheDir;
-    this.devices = DeviceService.loadSaved(filesDir).map((saved: SavedDevice): DeviceInfo => {
+    this.devices = DeviceService.loadSaved(filesDir).filter((saved: SavedDevice) =>
+      !(saved.id === 'open' && saved.usb === 'open' && saved.wifi.length === 0))
+      .map((saved: SavedDevice): DeviceInfo => {
       return ShellStore.deviceOf(saved.id, saved.usb, saved.wifi, saved.name, saved.kind, ConnState.OFFLINE, false);
     });
     // 概览先用缓存，连接后后台刷新
@@ -270,16 +275,20 @@ export class ShellStore {
     }
   }
 
-  /** 输入可以是「端口」（本机）或「IP:端口」 */
+  /** 空输入自动识别本机；也支持手动指定远程 IP:端口。 */
   async connect(input: string): Promise<void> {
-    const target: string = ShellStore.normalizeTarget(input);
-    if (target.length === 0) {
-      this.connectError = '请输入调试端口，或「IP:端口」';
+    if (this.connecting) {
       return;
     }
     this.connecting = true;
     this.connectError = '';
     try {
+      const target: string = input.trim().length === 0 ? await LocalShell.localDebugTarget() :
+        ShellStore.normalizeTarget(input);
+      if (target.length === 0) {
+        this.connectError = '请输入有效的「IP:端口」，或留空连接本机';
+        return;
+      }
       const state: ConnState = await HdcService.getInstance().connect(target);
       if (state === ConnState.OFFLINE) {
         this.connectError = `无法连接 ${target}：请确认已开启开发者模式与无线调试，且端口正确`;
@@ -719,10 +728,13 @@ export class ShellStore {
 
   /** 截图按设备 id 归类（Screenshot.target 存的是设备 id） */
   latestShot(id: string): Screenshot | undefined {
-    return this.screenshots.find((shot: Screenshot) => shot.target === id);
+    if (this.screenUnavailable.has(id)) {
+      return undefined;
+    }
+    return this.previewShots.get(id) ?? this.screenshots.find((shot: Screenshot) => shot.target === id);
   }
 
-  async captureScreenshot(id: string = this.currentDeviceId): Promise<Screenshot | undefined> {
+  async captureScreenshot(id: string = this.currentDeviceId, previewOnly: boolean = false): Promise<Screenshot | undefined> {
     const target: string = this.targetOf(id);
     if (target.length === 0 || this.shooting) {
       return undefined;
@@ -730,13 +742,24 @@ export class ShellStore {
     this.shooting = true;
     try {
       const shot: Screenshot = await DeviceControl.screenshot(target, this.cacheDir);
+      this.screenUnavailable.delete(id);
       shot.target = id;
-      this.screenshots = [shot].concat(this.screenshots);
+      const previous: Screenshot | undefined = this.previewShots.get(id);
+      if (previous !== undefined && !this.screenshots.some((item: Screenshot) => item.path === previous.path)) {
+        JsonFile.remove(previous.path);
+      }
+      this.previewShots.set(id, shot);
+      if (!previewOnly) {
+        this.screenshots = [shot].concat(this.screenshots);
+      }
       return shot;
     } catch (err) {
       const message: string = (err as Error).message ?? String(err);
       hilog.warn(DOMAIN, TAG, 'screenshot %{public}s failed: %{public}s', target, message);
-      this.toast = `截图失败：${message}`;
+      const connected: boolean = this.devices.find((device: DeviceInfo) => device.id === id)?.state === ConnState.CONNECTED;
+      const hint: string = connected ? '请解锁设备后重新获取屏幕' : '设备已断开，请重新连接后获取屏幕';
+      this.screenUnavailable.set(id, hint);
+      this.toast = hint;
       return undefined;
     } finally {
       this.shooting = false;
@@ -744,6 +767,9 @@ export class ShellStore {
   }
 
   removeScreenshot(shot: Screenshot): void {
+    if (this.previewShots.get(shot.target)?.path === shot.path) {
+      this.previewShots.delete(shot.target);
+    }
     this.screenshots = this.screenshots.filter((item: Screenshot) => item.path !== shot.path);
     JsonFile.remove(shot.path);
   }
@@ -802,7 +828,8 @@ export class ShellStore {
         const state: ConnState = states.get(serial) ?? ConnState.OFFLINE;
         if (!this.devices.some((device: DeviceInfo) => device.usb === serial)) {
           await this.attachUsb(serial, state);
-        } else if (this.usbPendingUdid.has(serial) && state === ConnState.CONNECTED) {
+        } else if (state === ConnState.CONNECTED && (this.usbPendingUdid.has(serial) ||
+          !this.udids.has(this.devices.find((device: DeviceInfo) => device.usb === serial)?.id ?? serial))) {
           await this.matchPendingUsb(serial);
         }
       }
@@ -818,6 +845,17 @@ export class ShellStore {
         }
       }
       this.applyStates();
+      // 首次识别失败的连接会继续重试，不依赖用户点开概览才能合并。
+      for (const device of this.devices.slice()) {
+        if (device.state === ConnState.CONNECTED && !this.udids.has(device.id)) {
+          this.mergeSameDevice(device.id, await this.fetchUdid(device.target));
+        }
+      }
+      const current: DeviceInfo | undefined = this.currentDevice;
+      if (current !== undefined && current.kind !== DeviceKind.PC && current.state === ConnState.CONNECTED &&
+        (this.section === Feature.OVERVIEW || this.section === Feature.SCREENSHOT)) {
+        await this.captureScreenshot(current.id, true);
+      }
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'poll states failed: %{public}s', (err as Error).message);
     } finally {

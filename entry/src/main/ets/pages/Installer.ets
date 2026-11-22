@@ -1,4 +1,3 @@
-import { common } from '@kit.AbilityKit';
 import { AppColor, FontSize, IconSize, Radius, Spacing } from '../common/DesignTokens';
 import { CheckAction, CheckItem, CheckState } from '../services/PreflightService';
 import { InstallerStore, InstallTask, TaskState } from '../viewmodel/InstallerStore';
@@ -434,9 +433,9 @@ struct Installer {
         .height(36)
         .backgroundColor(AppColor.tagBg)
         .fontColor(AppColor.textPrimary)
-        .enabled(task.state !== TaskState.INSTALLING)
+        .enabled(task.state !== TaskState.INSTALLING && !this.store.closing)
         .onClick(() => {
-          this.close(task);
+          void this.close(task);
         })
       if (task.state === TaskState.DONE) {
         Button('打开', { type: ButtonType.Capsule })
@@ -447,6 +446,16 @@ struct Installer {
             this.message = await this.store.launch(task);
           })
       } else if (task.state !== TaskState.PREPARING) {
+        if (task.hap?.hasSignature && task.state !== TaskState.INSTALLING) {
+          Button(task.resign ? '改为直接安装' : '改为重新签名', { type: ButtonType.Capsule })
+            .fontSize(FontSize.body2)
+            .height(36)
+            .enabled(!task.checking && !this.store.closing)
+            .onClick(() => {
+              task.resign = !task.resign;
+              void this.store.recheck(task);
+            })
+        }
         Button(this.primaryLabel(task), { type: ButtonType.Capsule })
           .fontSize(FontSize.body1)
           .height(36)
@@ -474,11 +483,8 @@ struct Installer {
   }
 
   /** 关掉当前安装包；队列空了就关闭窗口 */
-  private close(task: InstallTask): void {
-    if (this.store.remove(task)) {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      context.terminateSelf().catch(() => {});
-    }
+  private async close(task: InstallTask): Promise<void> {
+    this.message = await this.store.closeTask(task);
   }
 
   private visibleQueue(): InstallTask[] {
@@ -501,7 +507,10 @@ struct Installer {
     if (task.checking) {
       return '检查中…';
     }
-    return task.state === TaskState.FAILED ? '重试' : '安装';
+    if (task.hap?.hasSignature) {
+      return task.resign ? '重新签名安装' : '直接安装';
+    }
+    return task.state === TaskState.FAILED ? '重试' : '签名安装';
   }
 
   private actionLabel(action: CheckAction): string {

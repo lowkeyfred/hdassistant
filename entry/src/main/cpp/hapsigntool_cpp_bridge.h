@@ -3,6 +3,9 @@
 
 #include <cstddef>
 
+// Detect signature presence only; the device installer verifies its validity and trust.
+bool HapsigntoolCppHasSignature(const char *path);
+
 int HapsigntoolCppSignApp(const char *keyAlias,
                           const char *keyPwd,
                           const char *keystoreFile,

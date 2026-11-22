@@ -16,6 +16,7 @@ const TAG: string = 'CliBridge';
 const MAX_REQUEST_BYTES: number = 64 * 1024;
 
 interface BridgeRequest {
+  refresh?: boolean;
   op?: string;
   bundleName?: string;
   acl?: string[];
@@ -25,6 +26,7 @@ interface BridgeRequest {
 }
 
 interface BridgeResponse {
+  cached?: boolean;
   ok: boolean;
   error?: string;
   /** op=device：本机 UDID 与登记用的设备名 */
@@ -115,7 +117,7 @@ export class CliBridge {
       if (request.op === 'device') {
         const local: TargetDevice | undefined = await InstallService.localDevice(this.filesDir);
         return local === undefined ?
-          { ok: false, error: '鸿蒙调试助手还不知道本机 UDID：请在应用里连接本机（输入调试端口）一次' } :
+          { ok: false, error: '无法获取本机 UDID：请开启无线调试并确认信任后重试（端口自动识别）' } :
           { ok: true, udid: local.udid, deviceName: local.name };
       }
       if (request.op !== 'material') {
@@ -130,18 +132,27 @@ export class CliBridge {
       if (device === undefined) {
         return {
           ok: false,
-          error: '鸿蒙调试助手还不知道本机 UDID：请在应用里连接本机（输入调试端口）一次'
+          error: '无法获取本机 UDID：请开启无线调试并确认信任后重试（端口自动识别）'
         };
       }
       // 会话以文件为准：安装器窗口等其他进程可能刚登录过
       AccountService.getInstance().init(this.filesDir);
-      const session: DevEcoSession = await AccountService.getInstance().ensureSilent();
-      const material: SigningMaterial = await SigningService.ensureMaterial(this.filesDir, session, bundleName, acl,
-        device, (text: string) => hilog.info(DOMAIN, TAG, '%{public}s: %{public}s', bundleName, text));
+      const account: AccountService = AccountService.getInstance();
+      if (request.refresh && account.current !== undefined) {
+        SigningService.deleteProfile(this.filesDir, account.current.userId, bundleName);
+      }
+      let material: SigningMaterial | undefined = SigningService.cachedMaterial(this.filesDir, bundleName, acl, device.udid);
+      const cached: boolean = material !== undefined;
+      if (material === undefined) {
+        const session: DevEcoSession = await account.ensureSilent();
+        material = await SigningService.ensureMaterial(this.filesDir, session, bundleName, acl,
+          device, (text: string) => hilog.info(DOMAIN, TAG, '%{public}s: %{public}s', bundleName, text));
+      }
       hilog.info(DOMAIN, TAG, 'material sent for %{public}s', bundleName);
       return {
         ok: true,
-        nickName: session.nickName,
+        cached: cached,
+        nickName: account.current?.nickName ?? '',
         keyAlias: KEY_ALIAS,
         password: material.password,
         keystore: CliBridge.readBase64(material.keystore),

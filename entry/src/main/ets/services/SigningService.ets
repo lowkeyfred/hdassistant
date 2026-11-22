@@ -125,8 +125,6 @@ export interface ProfileSummary {
   certMatches: boolean;
 }
 
-/** 剩余有效期少于这个就提前重新申请 */
-const PROFILE_RENEW_BEFORE_MS: number = 3 * 24 * 3600 * 1000;
 
 export interface TargetDevice {
   udid: string;
@@ -147,6 +145,21 @@ export interface SigningMaterial {
  * - 证书在云端被删（申请 profile 失败）时重建证书再试一次。
  */
 export class SigningService {
+  /** 仅依据本地 Profile 有效期、包名、设备及 ACL，不触发登录或云端校验。 */
+  static cachedMaterial(filesDir: string, bundleName: string, acl: string[], udid: string): SigningMaterial | undefined {
+    const session: DevEcoSession | undefined = AccountService.getInstance().current;
+    if (session === undefined || !SigningService.status(filesDir, session.userId, bundleName, acl, udid).profileReusable) {
+      return undefined;
+    }
+    const dir: string = `${filesDir}/signing/${session.userId}`;
+    const cert: CertRecord | undefined = JsonFile.read<CertRecord>(`${dir}/cert.json`);
+    if (cert === undefined) {
+      return undefined;
+    }
+    return { keystore: `${dir}/key.p12`, password: cert.password, cert: `${dir}/cert.cer`,
+      profile: `${dir}/profiles/${bundleName}.p7b` };
+  }
+
   static async ensureMaterial(filesDir: string, session: DevEcoSession, bundleName: string, acl: string[],
     device: TargetDevice, log: (line: string) => void): Promise<SigningMaterial> {
     const dir: string = `${filesDir}/signing/${session.userId}`;
@@ -220,8 +233,10 @@ export class SigningService {
         result.profileReason = '未包含当前设备';
       } else if (acl.some((perm: string) => !allowed.includes(perm))) {
         result.profileReason = '应用申请的受限权限有变化';
-      } else if (result.profileExpiresAt - Date.now() < PROFILE_RENEW_BEFORE_MS) {
-        result.profileReason = result.profileExpiresAt <= Date.now() ? '已过期' : '即将过期';
+      } else if ((content.validity?.not_before ?? 0) * 1000 > Date.now()) {
+        result.profileReason = '尚未生效';
+      } else if (result.profileExpiresAt <= Date.now()) {
+        result.profileReason = '已过期';
       } else {
         result.profileReusable = true;
       }

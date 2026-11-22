@@ -70,11 +70,13 @@ export interface AppModuleInfo {
 
 interface AppModulesResult {
   isApp: boolean;
+  hasSignature: boolean;
   modules: AppModuleInfo[];
 }
 
 /** 已复制到沙箱并解析过的安装包（.hap 或拆开的 .app） */
 export interface PreparedHap {
+  hasSignature: boolean;
   workDir: string;
   /** 复制进沙箱的原始文件 */
   input: string;
@@ -106,6 +108,7 @@ export const LOCAL_TARGET: InstallTarget = {
 };
 
 export interface InstallContext {
+  resign?: boolean;
   filesDir: string;
   target: InstallTarget;
   /** 已连接的本机 hdc 目标（127.0.0.1:<端口>），读不到本机 UDID 时备用；没有则为空 */
@@ -163,6 +166,7 @@ export class InstallService {
         meta.hnp = meta.hnp.concat(other.hnp);
       }
       return {
+        hasSignature: app.hasSignature,
         workDir: workDir,
         input: input,
         modules: modules,
@@ -184,18 +188,50 @@ export class InstallService {
       ctx.log(line);
     };
     const remote: boolean = ctx.target.connectKey.length > 0;
+    if (hap.hasSignature && !ctx.resign) {
+      log('检测到已有签名，直接安装（由设备校验签名，不登录、不重新签名）');
+      await InstallService.installPackage(hap.input, hap, ctx);
+      return;
+    }
     const device: TargetDevice | undefined = remote ?
       { udid: ctx.target.udid, name: InstallService.agcDeviceName(ctx.target.name, ctx.target.udid) } :
       await InstallService.localDevice(ctx.filesDir, ctx.localTarget);
     if (device === undefined || device.udid.length === 0) {
       throw new Error(remote ? '没有目标设备的 UDID：请先在概览页刷新一次设备信息' :
-        '无法获取本机 UDID：请在鸿蒙调试助手主窗口中连接本机（输入调试端口）一次');
+        '无法获取本机 UDID：请开启无线调试，在主窗口点击「连接本机」并确认信任后重试');
     }
-    log('登录华为开发者账号');
+    const cached: SigningMaterial | undefined = SigningService.cachedMaterial(ctx.filesDir,
+      hap.meta.bundleName, hap.meta.acl, device.udid);
+    if (cached !== undefined) {
+      log('使用有效期内的本地签名配置，无需登录');
+      try {
+        await InstallService.signAndInstall(hap, ctx, cached, log);
+        return;
+      } catch (err) {
+        const message: string = err instanceof Error ? err.message : String(err);
+        if (!InstallService.signatureFailure(message)) {
+          throw err instanceof Error ? err : new Error(message);
+        }
+        log('本地签名配置被拒绝，重新申请配置后重试一次');
+        const current: DevEcoSession | undefined = AccountService.getInstance().current;
+        if (current !== undefined) {
+          SigningService.deleteProfile(ctx.filesDir, current.userId, hap.meta.bundleName);
+        }
+      }
+    }
+    log('需要新的签名配置，检查华为开发者账号');
     const session: DevEcoSession = await AccountService.getInstance().ensure(ctx.presenter);
-    log(`已登录：${session.nickName}`);
-    const material: SigningMaterial =
-      await SigningService.ensureMaterial(ctx.filesDir, session, hap.meta.bundleName, hap.meta.acl, device, log);
+    const material: SigningMaterial = await SigningService.ensureMaterial(ctx.filesDir, session,
+      hap.meta.bundleName, hap.meta.acl, device, log);
+    await InstallService.signAndInstall(hap, ctx, material, log);
+  }
+
+  static signatureFailure(message: string): boolean {
+    return /签名|证书|[Pp]rofile|[Pp]rovision|[Ss]ignature|[Cc]ertificate|9568320|9568393|9568448/.test(message);
+  }
+
+  private static async signAndInstall(hap: PreparedHap, ctx: InstallContext, material: SigningMaterial,
+    log: (line: string) => void): Promise<void> {
     const modules: AppModuleInfo[] = InstallService.modulesFor(hap, ctx.target.deviceType);
     const signedDir: string = `${hap.workDir}/signed`;
     JsonFile.ensureDir(signedDir);
@@ -216,11 +252,15 @@ export class InstallService {
       log('签名 APP 包');
       await SigningService.sign(material, packed, pkg);
     }
-    if (remote) {
-      log(`安装到 ${ctx.target.name}`);
+    await InstallService.installPackage(pkg, hap, ctx);
+  }
+
+  private static async installPackage(pkg: string, hap: PreparedHap, ctx: InstallContext): Promise<void> {
+    if (ctx.target.connectKey.length > 0) {
+      ctx.log(`安装到 ${ctx.target.name}`);
       await InstallService.hdcInstall([pkg], ctx.target.connectKey);
     } else {
-      log('安装到本机');
+      ctx.log('安装到本机');
       await InstallService.bmInstall([pkg], hap.sourcePath, hap.meta.bundleName);
     }
   }
@@ -291,6 +331,14 @@ export class InstallService {
     let udid: string = local?.udid ?? '';
     if (udid.length === 0) {
       udid = InstallService.findUdid((await LocalShell.bm(['get', '--udid'])).output);
+    }
+    if (udid.length === 0) {
+      try {
+        localTarget = await LocalShell.localDebugTarget();
+        await HdcService.getInstance().connect(localTarget);
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'local debug discovery failed: %{public}s', JSON.stringify(err));
+      }
     }
     if (udid.length === 0 && localTarget.length > 0) {
       try {

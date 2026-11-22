@@ -201,6 +201,19 @@ bool AgcClient::CreateProvision(const std::string &provisionName, const std::str
         {"certList", Json::array({certId})},
         {"packageName", packageName},
     };
+    // Official ACCESS_DDK_DRIVERS ACL syntax:
+    // "app-services-capabilities": {
+    //   "ohos.permission.ACCESS_DDK_DRIVERS": { "bundleNames": "<driver-bundle>" }
+    // }
+    for (const auto &permission : aclPermissions) {
+        if (permission == "ohos.permission.ACCESS_DDK_DRIVERS") {
+            Json capabilities = {
+                {"ohos.permission.ACCESS_DDK_DRIVERS", {{"bundleNames", packageName}}}
+            };
+            req["app-services-capabilities"] = capabilities;
+            break;
+        }
+    }
     std::string raw;
     if (!Call("POST", "/api/cps/provision-manage/v1/ide/test/provision/add", "application/json", req.dump(), raw,
               err)) {

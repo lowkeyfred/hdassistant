@@ -4,7 +4,7 @@ import { ShellStore } from '../viewmodel/ShellStore';
 /**
  * 连接设备（放在半模态里）。
  *
- * hdc-lite 没有 USB 支持，手机 / 平板通过无线调试（IP:端口）连接；本机通过调试端口连接。
+ * 本机自动读取调试端口；远程无线设备手动输入 IP:端口。
  */
 @ComponentV2
 export struct ConnectPane {
@@ -19,8 +19,8 @@ export struct ConnectPane {
           .width('100%')
 
         Column({ space: Spacing.md }) {
-          this.step('1', '在设备的开发者选项中打开「无线调试」，记下其中显示的 IP 地址和端口')
-          this.step('2', '在下面输入「IP:端口」；连接这台电脑本身时只需输入调试端口')
+          this.step('1', '在设备的开发者选项中打开「无线调试」')
+          this.step('2', '连接本机无需输入端口；远程设备请填写无线调试页面显示的「IP:端口」')
           this.step('3', '设备弹出「是否允许调试」时，点击「信任」')
         }
         .width('100%')
@@ -29,7 +29,7 @@ export struct ConnectPane {
         .backgroundColor(AppColor.bgSurface)
 
         Row({ space: Spacing.sm }) {
-          TextInput({ text: this.input, placeholder: '192.168.1.8:5555 或 46469' })
+          TextInput({ text: this.input, placeholder: '留空连接本机，或输入远程 IP:端口' })
             .layoutWeight(1)
             .height(40)
             .enterKeyType(EnterKeyType.Go)
@@ -39,10 +39,10 @@ export struct ConnectPane {
             .onSubmit(() => {
               void this.store.connect(this.input);
             })
-          Button(this.store.connecting ? '连接中…' : '连接', { type: ButtonType.Capsule })
+          Button(this.store.connecting ? '连接中…' : (this.input.trim().length === 0 ? '连接本机' : '连接'), { type: ButtonType.Capsule })
             .height(40)
             .padding({ left: Spacing.xl, right: Spacing.xl })
-            .enabled(!this.store.connecting && this.input.trim().length > 0)
+            .enabled(!this.store.connecting)
             .onClick(() => {
               void this.store.connect(this.input);
             })

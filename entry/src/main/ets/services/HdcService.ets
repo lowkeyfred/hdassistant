@@ -189,15 +189,15 @@ export class HdcService {
     const states: Map<string, ConnState> = new Map<string, ConnState>();
     for (const line of output.split('\n')) {
       const fields: string[] = line.split(/\s+/).filter((field: string) => field.length > 0);
-      if (fields.length < 3 || fields[0].startsWith('[')) {
+      if (fields.length < 4 || !['USB', 'TCP', 'UART'].includes(fields[1])) {
         continue;
       }
-      const state: string = fields.slice(1).join(' ').toLowerCase();
-      if (state.includes('unauthorized')) {
+      const state: string = fields[2].toLowerCase();
+      if (state === 'unauthorized') {
         states.set(fields[0], ConnState.UNAUTHORIZED);
-      } else if (state.includes('connected')) {
+      } else if (state === 'connected') {
         states.set(fields[0], ConnState.CONNECTED);
-      } else {
+      } else if (['offline', 'ready', 'unknown'].includes(state)) {
         states.set(fields[0], ConnState.OFFLINE);
       }
     }

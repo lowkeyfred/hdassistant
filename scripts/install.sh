@@ -7,7 +7,7 @@
 # Downloads the hda CLI (hda-cli-aarch64 + the `hda` entry script) into a temp folder and runs
 # `hda self-install`: log in to the DevEco account, sign the HDA HAP with a one-off debug
 # certificate (deleted afterwards, cloud + local) and install it with bm. When this PC is not yet
-# registered to the account, `hda` asks for the wireless-debugging port. The CLI is removed
+# registered to the account, `hda` reads the wireless-debugging port automatically. The CLI is removed
 # afterwards.
 #
 # Release files live on the `dist` branch; raw.gitcode.com refuses binaries, so they are fetched
@@ -66,9 +66,12 @@ chmod 700 "$WORK/hda-cli-aarch64" "$WORK/hda"
 export HDA_CLI="$WORK/hda-cli-aarch64"
 
 # With `... | sh` our stdin is this script; hand the terminal to the CLI so the user can paste a
-# tempToken manually if the browser callback cannot reach it (hda asks for the port via /dev/tty).
+# tempToken manually if the browser callback cannot reach it.
+# Prefer system `/bin/sh` so a third-party `sh` earlier in PATH does not strip bm permissions.
+SH_BIN=/bin/sh
+[ -x "$SH_BIN" ] || SH_BIN=sh
 if (exec </dev/tty) 2>/dev/null; then
-  sh "$WORK/hda" self-install "$@" </dev/tty
+  "$SH_BIN" "$WORK/hda" self-install "$@" </dev/tty
 else
-  sh "$WORK/hda" self-install "$@" </dev/null
+  "$SH_BIN" "$WORK/hda" self-install "$@" </dev/null
 fi

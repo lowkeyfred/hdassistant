@@ -6,6 +6,7 @@
 // binary (or any other self-signed process) it fails with "failed to execute your command".
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include <vector>
 
 #include <openssl/evp.h>
+#include <openssl/cms.h>
 
 #include "hapsigntool_cpp_bridge.h"
 #include "hdc_backend.h"
@@ -47,7 +49,7 @@ using hda::LogInfo;
 const char *kKeyAlias = "hda";
 const char *kSubject = "C=CN,O=HDA,OU=Debug,CN=HDA Debug";
 const char *kSelfHapName = "hda-unsigned.hap";
-// 需要先登记本机（hda 脚本 / install.sh 据此询问调试端口后用 --target 重试）
+// 需要先登记本机（hda 脚本自动读取本机调试端口后用 --target 重试）
 const int kExitNeedRegistration = 3;
 const size_t kMaxHapBytes = 512u * 1024u * 1024u;
 const int kDeviceType = 4;
@@ -66,10 +68,15 @@ struct Options {
     std::string keepSigned;
     /** 不向鸿蒙调试助手要签名材料，自己登录账号 + 临时证书（例如用其他账号） */
     bool useAccount = false;
+    bool resign = false;
+    bool refreshSigning = false;
     /** 为指定设备签名（例如经 USB 连接、没有 ip:port 的设备）；与 --target 二选一 */
     std::string udid;
     /** certs --delete：证书 id，或 debug（全部调试证书） */
     std::string certDelete;
+    std::string profile;
+    std::string bundleName;
+    std::string certId;
 };
 
 void PrintUsage()
@@ -79,8 +86,12 @@ void PrintUsage()
            "  hda self-install [hap|url] [选项] 安装鸿蒙调试助手 (默认从 GitCode 下载)\n"
            "  hda install <hap|url> [选项]     签名并安装任意 HAP\n"
            "  hda certs [--delete <id|debug>] 列出 / 删除开发者账号的云端证书（调试证书有数量上限）\n"
+           "  hda profile --profile <path.p7b> --bundle-name <包名> [--cert-id <id>] [--udid <udid>]\n"
            "  hda version\n\n"
            "选项:\n"
+           "  --profile <path>     profile 命令的输出文件路径（父目录须已存在）\n"
+           "  --bundle-name <name> profile 对应的包名，无需提供 HAP\n"
+           "  --cert-id <id>       使用账号下已有调试证书申请 Profile；不传则复用运行中的 HDA\n"
            "  --target <port|ip:port> 经 hdc 安装：远程设备 ip:port，或本机调试端口（首次登记本机用；也读 HDA_HDC_TARGET）\n"
            "                       不传则只签名（需 --keep-signed），由 hda 脚本调用 bm 安装到本机\n"
            "  --release-base <url> 下载前缀 (默认 %s)\n"
@@ -89,6 +100,8 @@ void PrintUsage()
            "  --no-browser         不自动打开浏览器，只打印登录链接\n"
            "  --keep-signed <path> 只签名不安装，签名后的安装包（.hap / .app）存到 path（之后可在终端用 bm install -p 安装）\n"
            "  --account            不用鸿蒙调试助手的签名材料，登录账号并用临时证书签名（可换账号）\n"
+           "  --resign             对已有签名的包重新签名；默认直接安装已有签名的包\n"
+           "  --refresh-signing    忽略缓存 Profile，重新申请签名配置（与 --resign 一起使用可强制重签）\n"
            "  --udid <udid>        为指定设备签名（配合 --keep-signed，安装另行处理）\n"
            "  -v, --verbose        输出详细日志\n\n"
            "环境变量: HDA_TMPDIR (临时目录，默认 /data/storage/el2/base/cache/hda),\n"
@@ -131,12 +144,28 @@ bool ParseArgs(int argc, char **argv, Options &opts)
             if (!next(opts.certDelete)) {
                 return false;
             }
+        } else if (arg == "--profile") {
+            if (!next(opts.profile)) {
+                return false;
+            }
+        } else if (arg == "--bundle-name") {
+            if (!next(opts.bundleName)) {
+                return false;
+            }
+        } else if (arg == "--cert-id") {
+            if (!next(opts.certId)) {
+                return false;
+            }
         } else if (arg == "--udid") {
             if (!next(opts.udid)) {
                 return false;
             }
         } else if (arg == "--account") {
             opts.useAccount = true;
+        } else if (arg == "--resign") {
+            opts.resign = true;
+        } else if (arg == "--refresh-signing") {
+            opts.refreshSigning = true;
         } else if (arg == "--keep-signed") {
             if (!next(opts.keepSigned)) {
                 return false;
@@ -376,6 +405,7 @@ const int kAppBridgePort = 18721;
 const int kAppBridgeTimeoutSec = 180;
 
 struct AppMaterial {
+    bool cached = false;
     std::string nickName;
     std::string keyAlias;
     std::string password;
@@ -383,6 +413,88 @@ struct AppMaterial {
     std::string cert;
     std::string profile;
 };
+
+std::string CliSigningDir(const std::string &userId)
+{
+    return TmpDir() + "/signing/user-" + hda::UrlEncodeComponent(userId);
+}
+
+bool LoadCliCertificate(const std::string &userId, const std::string &bundleName, AppMaterial &material,
+                        std::string &certId)
+{
+    const std::string dir = CliSigningDir(userId);
+    std::string data, err;
+    if (!hda::ReadFile(dir + "/cert.json", data, err)) {
+        return false;
+    }
+    try {
+        const auto record = nlohmann::json::parse(data);
+        certId = record.at("certId").get<std::string>();
+        material.password = record.at("password").get<std::string>();
+    } catch (...) {
+        return false;
+    }
+    material.keyAlias = kKeyAlias;
+    material.keystore = dir + "/key.p12";
+    material.cert = dir + "/cert.cer";
+    material.profile = dir + "/profile-" + hda::UrlEncodeComponent(bundleName) + ".p7b";
+    return !certId.empty() && !material.password.empty() && hda::FileExists(material.keystore) &&
+        hda::FileExists(material.cert);
+}
+
+bool ProfileReusable(const std::string &path, const std::string &bundleName,
+                     const std::vector<std::string> &acl, const std::string &udid)
+{
+    std::string bytes, err;
+    if (!hda::ReadFile(path, bytes, err) || bytes.size() > 32u * 1024u * 1024u) {
+        return false;
+    }
+    const unsigned char *cursor = reinterpret_cast<const unsigned char *>(bytes.data());
+    CMS_ContentInfo *cms = d2i_CMS_ContentInfo(nullptr, &cursor, static_cast<long>(bytes.size()));
+    if (cms == nullptr) {
+        return false;
+    }
+    ASN1_OCTET_STRING **content = CMS_get0_content(cms);
+    std::string payload;
+    if (content != nullptr && *content != nullptr) {
+        payload.assign(reinterpret_cast<const char *>(ASN1_STRING_get0_data(*content)), ASN1_STRING_length(*content));
+    }
+    CMS_ContentInfo_free(cms);
+    try {
+        const auto profile = nlohmann::json::parse(payload);
+        const auto &validity = profile.at("validity");
+        const auto now = static_cast<long long>(time(nullptr));
+        if (validity.at("not-before").get<long long>() > now || validity.at("not-after").get<long long>() <= now ||
+            profile.at("bundle-info").at("bundle-name").get<std::string>() != bundleName) {
+            return false;
+        }
+        const auto devices = profile.at("debug-info").at("device-ids").get<std::vector<std::string>>();
+        if (!udid.empty() && std::none_of(devices.begin(), devices.end(), [&](const std::string &id) {
+                return hda::ToLower(id) == hda::ToLower(udid);
+            })) {
+            return false;
+        }
+        const auto allowed = profile.contains("acls") ?
+            profile.at("acls").value("allowed-acls", std::vector<std::string>()) : std::vector<std::string>();
+        return std::all_of(acl.begin(), acl.end(), [&](const std::string &permission) {
+            return std::find(allowed.begin(), allowed.end(), permission) != allowed.end();
+        });
+    } catch (...) {
+        return false;
+    }
+}
+
+bool SignatureFailure(const std::string &message)
+{
+    const std::string lower = hda::ToLower(message);
+    for (const char *word : {"signature", "certificate", "profile", "provision", "签名", "证书",
+                             "9568320", "9568393", "9568448"}) {
+        if (lower.find(word) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool Base64Decode(const std::string &in, std::string &out)
 {
@@ -481,9 +593,11 @@ AppResult FetchLocalDevice(std::string &udid, std::string &deviceName, std::stri
 // 向鸿蒙调试助手要签名材料（账号级调试密钥 + 证书 + 该包的 profile），文件写到 work 下。
 // udid 为空表示本机（应用自己知道本机 UDID）。
 AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::string> &acl, const std::string &udid,
-                       const std::string &deviceName, const std::string &work, AppMaterial &m, std::string &err)
+                       const std::string &deviceName, const std::string &work, AppMaterial &m, std::string &err,
+                       bool refresh = false)
 {
     nlohmann::json request = {{"op", "material"}, {"bundleName", bundleName}, {"acl", acl}};
+    request["refresh"] = refresh;
     if (!udid.empty()) {
         request["udid"] = udid;
         request["deviceName"] = deviceName;
@@ -494,6 +608,7 @@ AppResult FetchFromApp(const std::string &bundleName, const std::vector<std::str
         return result;
     }
     m.nickName = resp.value("nickName", std::string());
+    m.cached = resp.value("cached", false);
     m.keyAlias = resp.value("keyAlias", std::string());
     m.password = resp.value("password", std::string());
     m.keystore = work + "/app-key.p12";
@@ -669,7 +784,7 @@ bool NormalizeTarget(const std::string &input, std::string &target)
     return true;
 }
 
-// The debug port is dynamic, so there is no default: --target, HDA_HDC_TARGET or ask.
+// Explicit targets take precedence; otherwise read the current local debug port.
 bool ResolveTarget(const Options &opts, std::string &target, std::string &err)
 {
     std::string input = opts.target;
@@ -684,26 +799,19 @@ bool ResolveTarget(const Options &opts, std::string &target, std::string &err)
         }
         return true;
     }
-    if (isatty(STDIN_FILENO) != 1) {
-        err = "未指定调试端口，请使用 --target <端口> 或设置 HDA_HDC_TARGET";
+    std::string output;
+    if (!RunProgram({"/system/bin/param", "get", "persist.hdc.port"}, output, err)) {
+        err = "无法读取本机调试端口: " + err + "；请开启开发者模式和无线调试后重试";
         return false;
     }
-    LogInfo("请先在开发者选项中开启调试，并查看当前的调试端口（端口是动态的，每次开启都会变化）。");
-    for (int attempt = 0; attempt < 3; attempt++) {
-        printf("请输入调试端口: ");
-        fflush(stdout);
-        char line[256] = {0};
-        if (fgets(line, sizeof(line), stdin) == nullptr) {
-            err = hda::g_interrupted.load() ? "已取消" : "未输入调试端口";
-            return false;
-        }
-        if (NormalizeTarget(line, target)) {
-            return true;
-        }
-        LogInfo("端口格式不对，请输入数字端口，例如 46469");
+    const std::string port = hda::Trim(output);
+    if (port.empty() || port.find_first_not_of("0123456789") != std::string::npos ||
+        !NormalizeTarget(port, target)) {
+        err = "未读取到有效的本机调试端口，请开启开发者模式和无线调试后重试";
+        return false;
     }
-    err = "未输入有效的调试端口";
-    return false;
+    LogInfo("已识别本机调试地址 " + target + "；请在设备弹窗中确认信任");
+    return true;
 }
 
 // Removes run-* work dirs left behind by killed runs (they may hold temporary key material).
@@ -840,6 +948,123 @@ int RunCerts(const Options &opts)
     return failed == 0 ? 0 : 1;
 }
 
+// 导出可复用的调试 Profile。只关联持久证书，不使用安装流程的一次性证书。
+int RunProfile(const Options &opts)
+{
+    const auto &bundle = opts.bundleName;
+    if (opts.profile.empty() || bundle.size() < 3 || bundle.size() > 128 ||
+        !std::isalpha(static_cast<unsigned char>(bundle[0])) ||
+        !std::all_of(bundle.begin(), bundle.end(), [](unsigned char c) {
+            return std::isalnum(c) || c == '_' || c == '.';
+        })) {
+        return Fail("需要 --profile <输出路径> 和有效的 --bundle-name <包名>");
+    }
+    if (!opts.hap.empty() || !opts.target.empty() || !opts.keepSigned.empty() ||
+        !opts.certDelete.empty() || !opts.sha256.empty() || !opts.releaseBase.empty()) {
+        return Fail("profile 仅支持 --profile、--bundle-name、--cert-id、--udid、--acl、--account、--no-browser 和 -v");
+    }
+    if (opts.useAccount && opts.certId.empty()) {
+        return Fail("profile --account 需要 --cert-id 指定已有调试证书，可用 hda certs 查看");
+    }
+    std::string udid;
+    if (!opts.udid.empty()) {
+        if (opts.udid.size() != 64 || !std::all_of(opts.udid.begin(), opts.udid.end(), [](unsigned char c) {
+                return std::isxdigit(c);
+            })) {
+            return Fail("--udid 必须是 64 位十六进制设备标识");
+        }
+        udid = opts.udid;
+    }
+    InstallSession temporary;
+    std::string err;
+    if (!hda::MakeTempDir(TmpDir(), "profile-", temporary.workDir, err)) {
+        return Fail(err);
+    }
+    std::string source;
+    if (opts.certId.empty()) {
+        AppMaterial material;
+        if (FetchFromApp(bundle, opts.extraAcl, udid, "hda-cli", temporary.workDir, material, err) != AppResult::OK) {
+            return Fail("无法从 HDA 获取 Profile: " + err +
+                        "\n请启动并登录 HDA，或使用 --cert-id 指定账号下已有调试证书");
+        }
+        source = material.profile;
+    } else {
+        hda::DevEcoSession account;
+        if (!ReuseSession(account)) {
+            hda::LoginOptions login;
+            login.openLoginUrl = [&](const std::string &url) {
+                LogInfo("登录链接: " + url);
+                if (!opts.noBrowser) {
+                    std::string ignored, openErr;
+                    RunProgram({"/system/bin/aa", "start", "-A", "ohos.want.action.viewData", "-e",
+                                "entity.system.browsable", "-U", url}, ignored, openErr);
+                }
+                LogInfo("等待浏览器回调... (也可以粘贴 tempToken 后回车)");
+            };
+            if (!hda::DevEcoLogin(login, account, err)) {
+                return Fail("登录失败: " + err);
+            }
+            SaveSession(account);
+        }
+        hda::AgcClient agc(account);
+        std::vector<hda::AgcCert> certs;
+        if (!agc.ListCerts(certs, err)) {
+            return Fail(err);
+        }
+        const auto cert = std::find_if(certs.begin(), certs.end(), [&](const hda::AgcCert &item) {
+            return item.id == opts.certId && item.certType == 1;
+        });
+        if (cert == certs.end()) {
+            return Fail("未找到指定调试证书，请用 hda certs 查看当前账号的证书");
+        }
+        std::vector<hda::AgcDevice> devices;
+        if (!agc.ListDevices(devices, err)) {
+            return Fail(err);
+        }
+        std::vector<std::string> deviceIds;
+        for (const auto &device : devices) {
+            if (udid.empty() || hda::ToLower(device.udid) == hda::ToLower(udid)) {
+                deviceIds.push_back(device.id);
+            }
+        }
+        if (deviceIds.empty()) {
+            return Fail("账号下没有匹配的已登记设备，请先登记设备再申请 Profile");
+        }
+        if (deviceIds.size() > 100) {
+            return Fail("设备超过 100 台，请用 --udid 指定目标设备");
+        }
+        LogInfo("使用已有调试证书，为 " + std::to_string(deviceIds.size()) + " 台设备申请 Profile");
+        std::string url;
+        source = temporary.workDir + "/profile.p7b";
+        if (Interrupted(err) ||
+            !agc.CreateProvision("hda_cli_" + hda::RandomHex(8), opts.certId, deviceIds, bundle,
+                                 opts.extraAcl, url, err) ||
+            !agc.DownloadObject(url, source, err)) {
+            return Fail(err);
+        }
+    }
+    // 先在输出目录写临时文件，成功后原子替换；失败不截断已有 Profile。
+    std::string data;
+    if (Interrupted(err) || !hda::ReadFile(source, data, err)) {
+        return Fail(err);
+    }
+    if (data.empty()) {
+        return Fail("下载的 Profile 为空");
+    }
+    const std::string staged = opts.profile + ".tmp-" + hda::RandomHex(8);
+    if (!hda::WriteFile(staged, data, err)) {
+        unlink(staged.c_str());
+        return Fail(err);
+    }
+    if (rename(staged.c_str(), opts.profile.c_str()) != 0) {
+        const std::string message = strerror(errno);
+        unlink(staged.c_str());
+        return Fail("保存 Profile 失败: " + message);
+    }
+    LogInfo("已保存调试 Profile: " + opts.profile + "（关联证书保留）");
+    return 0;
+}
+
 int RunInstall(const Options &opts, bool selfInstall)
 {
     InstallSession session;
@@ -883,6 +1108,31 @@ int RunInstall(const Options &opts, bool selfInstall)
     hda::HapMeta meta;
     if (!hda::ReadHapMeta(modules.front().path, meta, err)) {
         return Fail(err);
+    }
+    const bool alreadySigned = HapsigntoolCppHasSignature(hapPath.c_str()) &&
+        std::all_of(modules.begin(), modules.end(), [](const hda::AppModule &module) {
+            return HapsigntoolCppHasSignature(module.path.c_str());
+        });
+    if (alreadySigned && !opts.resign) {
+        if (!opts.extraAcl.empty() || opts.refreshSigning) {
+            return Fail("修改已有签名包的 ACL 或签名配置需要同时指定 --resign");
+        }
+        LogInfo("检测到已有签名，直接安装，不登录、不重新签名（由设备校验签名）");
+        if (!opts.keepSigned.empty()) {
+            std::string bytes;
+            if (!hda::ReadFile(hapPath, bytes, err) || !hda::WriteFile(opts.keepSigned, bytes, err, 0644)) {
+                return Fail(err);
+            }
+            LogInfo("已保存原签名包: " + opts.keepSigned);
+            return 0;
+        }
+        std::string output;
+        if (!session.hdc.Start(work, HdcKeyPath(), target, err) ||
+            !session.hdc.Install(hapPath, output, err)) {
+            return Fail("直接安装失败: " + err + "；如需重新签名安装，请加 --resign");
+        }
+        LogInfo("安装完成: " + meta.bundleName + "（保留原签名）");
+        return 0;
     }
     for (size_t i = 1; i < modules.size(); i++) {
         hda::HapMeta other;
@@ -1044,7 +1294,7 @@ int RunInstall(const Options &opts, bool selfInstall)
     };
 
     // 签名完成后：只保存（交给终端的 bm），或经 hdc 安装
-    auto finish = [&](const std::string &step) -> int {
+    auto finish = [&](const std::string &step, bool usedCache = false) -> int {
         // 只交付一个包文件：.app 输入是回包并整体签名的 .app，单模块是 signed.hap
         const std::string &built = !signedApp.empty() ? signedApp : signedFiles.front();
         if (!opts.keepSigned.empty()) {
@@ -1053,6 +1303,11 @@ int RunInstall(const Options &opts, bool selfInstall)
                 return Fail("保存签名包失败: " + err);
             }
             LogInfo(step + " 已保存签名包: " + opts.keepSigned + "（未安装）");
+            const char *receipt = getenv("HDA_INSTALL_RECEIPT");
+            if (receipt != nullptr && *receipt != '\0') {
+                std::string ignored;
+                hda::WriteFile(receipt, usedCache ? "cached" : "fresh", ignored);
+            }
             return 0;
         }
         LogInfo(step + " 安装 " + meta.bundleName);
@@ -1073,36 +1328,50 @@ int RunInstall(const Options &opts, bool selfInstall)
         LogInfo("[3] 从鸿蒙调试助手获取签名材料");
         AppMaterial app;
         std::string appErr;
-        const AppResult result = FetchFromApp(meta.bundleName, acl, udid, model, work, app, appErr);
+        const AppResult result = FetchFromApp(meta.bundleName, acl, udid, model, work, app, appErr, opts.refreshSigning);
         if (result == AppResult::OK) {
             LogInfo("  账号: " + app.nickName);
             LogInfo("[4] 签名");
+            const bool signedOk = signAll(app.keyAlias, app.password, app.keystore, app.cert, app.profile);
+            const int installed = signedOk ? finish("[5]", app.cached) : 1;
+            if (installed == 0 || opts.refreshSigning || !SignatureFailure(err)) {
+                return signedOk ? installed : Fail(err);
+            }
+            LogInfo("签名配置被拒绝，重新申请 Profile 后重试一次");
+            if (FetchFromApp(meta.bundleName, acl, udid, model, work, app, appErr, true) != AppResult::OK) {
+                return Fail(appErr);
+            }
             if (!signAll(app.keyAlias, app.password, app.keystore, app.cert, app.profile)) {
                 return Fail(err);
             }
-            return finish("[5]");
+            return finish("[重试]");
         }
         LogInfo(result == AppResult::UNREACHABLE ? "  鸿蒙调试助手未运行，改为登录账号并用临时证书签名" :
                 "  " + appErr + "\n  改为登录账号并用临时证书签名");
     }
 
-    LogInfo("[3] 生成临时密钥");
-    const std::string password = hda::RandomHex(16);
+    hda::DevEcoSession savedAccount;
+    AppMaterial cached;
+    std::string cachedCertId, boundCertId;
+    if (!opts.refreshSigning && LoadSession(savedAccount) &&
+        LoadCliCertificate(savedAccount.userId, meta.bundleName, cached, cachedCertId) &&
+        hda::ReadFile(cached.profile + ".cert-id", boundCertId, err) && boundCertId == cachedCertId &&
+        ProfileReusable(cached.profile, meta.bundleName, acl, udid)) {
+        LogInfo("使用 CLI 本地有效签名配置，不登录、不联网校验");
+        const bool signedOk = signAll(cached.keyAlias, cached.password, cached.keystore, cached.cert, cached.profile);
+        const int installed = signedOk ? finish("[本地缓存]", true) : 1;
+        if (installed == 0 || !SignatureFailure(err)) {
+            return signedOk ? installed : Fail(err);
+        }
+        LogInfo("本地签名配置被拒绝，重新申请后重试一次");
+        unlink(cached.profile.c_str());
+    }
+
+    std::string password = hda::RandomHex(16);
     const std::string p12 = work + "/key.p12";
     const std::string csrPath = work + "/cert.csr";
     const std::string cerPath = work + "/cert.cer";
     const std::string profilePath = work + "/profile.p7b";
-    if (!NativeOk(SigningNativeGenerateKeystore(kKeyAlias, password.c_str(), kSubject, p12.c_str(), nativeBuf,
-                                                sizeof(nativeBuf)), nativeBuf, "生成密钥", err) ||
-        !NativeOk(SigningNativeGenerateCsr(p12.c_str(), password.c_str(), kSubject, csrPath.c_str(), nativeBuf,
-                                           sizeof(nativeBuf)), nativeBuf, "生成 CSR", err)) {
-        return Fail(err);
-    }
-    std::string csrPem;
-    if (!hda::ReadFile(csrPath, csrPem, err)) {
-        return Fail(err);
-    }
-
     LogInfo("[4] 登录华为开发者账号");
     hda::LoginOptions login;
     login.openLoginUrl = [&](const std::string &url) {
@@ -1134,20 +1403,42 @@ int RunInstall(const Options &opts, bool selfInstall)
     session.agc = new hda::AgcClient(devEco);
     hda::AgcClient &agc = *session.agc;
 
-    LogInfo("[5] 申请临时调试证书");
     const std::string stamp = std::to_string(static_cast<long long>(time(nullptr)));
     hda::AgcCert cert;
-    if (Interrupted(err) || !agc.AddCert("hda_cli_" + stamp, csrPem, 1, cert, err)) {
-        return Fail(err);
-    }
-    session.certId = cert.id;
-    if (!agc.DownloadObject(cert.certObjectId, cerPath, err) ||
-        !NativeOk(SigningNativeImportCertificate(p12.c_str(), password.c_str(), cerPath.c_str(), p12.c_str(),
-                                                 nativeBuf, sizeof(nativeBuf)), nativeBuf, "导入证书", err)) {
+    auto copyMaterial = [&](const std::string &from, const std::string &to) -> bool {
+        std::string bytes;
+        return hda::ReadFile(from, bytes, err) && hda::WriteFile(to, bytes, err);
+    };
+    auto createCertificate = [&]() -> bool {
+        LogInfo("[5] 申请可复用调试证书");
+        password = hda::RandomHex(16);
+        std::string csrPem;
+        if (Interrupted(err) ||
+            !NativeOk(SigningNativeGenerateKeystore(kKeyAlias, password.c_str(), kSubject, p12.c_str(), nativeBuf,
+                sizeof(nativeBuf)), nativeBuf, "生成密钥", err) ||
+            !NativeOk(SigningNativeGenerateCsr(p12.c_str(), password.c_str(), kSubject, csrPath.c_str(), nativeBuf,
+                sizeof(nativeBuf)), nativeBuf, "生成 CSR", err) ||
+            !hda::ReadFile(csrPath, csrPem, err) || !agc.AddCert("hda_cli_" + stamp, csrPem, 1, cert, err)) {
+            return false;
+        }
+        session.certId = cert.id;
+        return agc.DownloadObject(cert.certObjectId, cerPath, err) &&
+            NativeOk(SigningNativeImportCertificate(p12.c_str(), password.c_str(), cerPath.c_str(), p12.c_str(),
+                nativeBuf, sizeof(nativeBuf)), nativeBuf, "导入证书", err);
+    };
+    AppMaterial existing;
+    bool reusedCertificate = LoadCliCertificate(devEco.userId, meta.bundleName, existing, cert.id);
+    if (reusedCertificate) {
+        password = existing.password;
+        if (!copyMaterial(existing.keystore, p12) || !copyMaterial(existing.cert, cerPath)) {
+            return Fail(err);
+        }
+        LogInfo("[5] 复用 CLI 账号调试证书");
+    } else if (!createCertificate()) {
         return Fail(err);
     }
 
-    LogInfo("[6] 注册设备并生成一次性 Provision");
+    LogInfo("[6] 注册设备并申请可复用 Profile");
     std::vector<hda::AgcDevice> devices;
     if (Interrupted(err) || !agc.ListDevices(devices, err)) {
         return Fail(err);
@@ -1187,8 +1478,18 @@ int RunInstall(const Options &opts, bool selfInstall)
         deviceIds.push_back(deviceId);
     }
     std::string provisionUrl;
-    if (!agc.CreateProvision("hda_cli_" + stamp, cert.id, deviceIds, meta.bundleName, acl, provisionUrl, err) ||
-        !agc.DownloadObject(provisionUrl, profilePath, err)) {
+    if (!agc.CreateProvision("hda_cli_" + stamp, cert.id, deviceIds, meta.bundleName, acl, provisionUrl, err)) {
+        // 只有云端确认旧证书已不存在才换证书，网络失败不触发登录/证书轮换。
+        std::vector<hda::AgcCert> cloudCerts;
+        std::string checkErr;
+        if (!reusedCertificate || !agc.ListCerts(cloudCerts, checkErr) ||
+            std::any_of(cloudCerts.begin(), cloudCerts.end(), [&](const hda::AgcCert &item) { return item.id == cert.id; }) ||
+            !createCertificate() ||
+            !agc.CreateProvision("hda_cli_" + stamp, cert.id, deviceIds, meta.bundleName, acl, provisionUrl, err)) {
+            return Fail(err);
+        }
+    }
+    if (!agc.DownloadObject(provisionUrl, profilePath, err)) {
         return Fail(err);
     }
 
@@ -1196,6 +1497,17 @@ int RunInstall(const Options &opts, bool selfInstall)
     if (!signAll(kKeyAlias, password, p12, cerPath, profilePath)) {
         return Fail(err);
     }
+
+    const std::string cacheDir = CliSigningDir(devEco.userId);
+    const std::string cacheProfile = cacheDir + "/profile-" + hda::UrlEncodeComponent(meta.bundleName) + ".p7b";
+    if (!hda::MakeDirs(cacheDir, 0700) || !copyMaterial(p12, cacheDir + "/key.p12") ||
+        !copyMaterial(cerPath, cacheDir + "/cert.cer") || !copyMaterial(profilePath, cacheProfile) ||
+        !hda::WriteFile(cacheProfile + ".cert-id", cert.id, err) ||
+        !hda::WriteFile(cacheDir + "/cert.json", nlohmann::json{{"certId", cert.id}, {"password", password}}.dump(), err)) {
+        return Fail("保存签名配置失败: " + err);
+    }
+    session.certId.clear(); // 持久配置依赖此证书，结束时只清理工作目录。
+    LogInfo("已保存 CLI 签名配置，后续安装在有效期内直接复用");
 
     return finish("[8]");
 }
@@ -1224,12 +1536,19 @@ int main(int argc, char **argv)
                     });
     InstallSignalHandlers();
 
+    if (opts.command != "profile" && opts.command != "help" &&
+        (!opts.profile.empty() || !opts.bundleName.empty() || !opts.certId.empty())) {
+        return Fail("--profile、--bundle-name、--cert-id 仅用于 profile 命令");
+    }
     if (opts.command.empty() || opts.command == "help") {
         PrintUsage();
         return opts.command.empty() ? 2 : 0;
     }
     if (opts.command == "certs") {
         return RunCerts(opts);
+    }
+    if (opts.command == "profile") {
+        return RunProfile(opts);
     }
     if (opts.command == "version") {
         printf("hda %s\n", HDA_CLI_VERSION);

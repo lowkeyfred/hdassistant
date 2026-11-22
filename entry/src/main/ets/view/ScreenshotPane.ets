@@ -54,8 +54,9 @@ export struct ScreenshotPane {
       if (this.shots().length === 0) {
         EmptyState({
           symbol: $r('sys.symbol.camera'),
-          title: this.store.shooting ? '正在截图…' : '还没有截图',
-          message: '点击「截图」获取设备当前屏幕'
+          title: this.store.shooting ? '正在截图…' :
+            (this.store.screenUnavailable.has(this.store.currentDeviceId) ? '暂时无法获取屏幕' : '还没有截图'),
+          message: this.store.screenUnavailable.get(this.store.currentDeviceId) ?? '点击「截图」获取设备当前屏幕'
         })
           .layoutWeight(1)
       } else {
@@ -92,6 +93,9 @@ export struct ScreenshotPane {
   }
 
   private shots(): Screenshot[] {
+    if (this.store.screenUnavailable.has(this.store.currentDeviceId)) {
+      return [];
+    }
     return this.store.screenshots.filter((shot: Screenshot) => shot.target === this.store.currentDeviceId);
   }
 

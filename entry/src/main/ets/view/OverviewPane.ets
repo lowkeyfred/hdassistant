@@ -172,7 +172,8 @@ struct OverviewBody {
                 .fontSize(64)
                 .fontColor([AppColor.textTertiary])
             }
-            Text(this.store.shooting ? '正在获取屏幕…' : '暂无屏幕预览')
+            Text(this.store.shooting ? '正在获取屏幕…' :
+              (this.store.screenUnavailable.get(this.device.id) ?? '暂无屏幕预览'))
               .fontSize(FontSize.body2)
               .fontColor(AppColor.textSecondary)
           }

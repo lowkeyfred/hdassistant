@@ -10,6 +10,7 @@
 
 #include "napi/native_api.h"
 #include "hda/core.h"
+#include "hapsigntool_cpp_bridge.h"
 #include "json_util.h"
 
 namespace {
@@ -277,7 +278,8 @@ napi_value AppModulesAsync(napi_env env, napi_callback_info info)
     auto *job = new CoreJob();
     job->run = [path, outDir](std::string &result, std::string &err) {
         if (!hda::IsAppPackage(path)) {
-            result = Json{{"isApp", false}, {"modules", Json::array()}}.dump();
+            result = Json{{"isApp", false}, {"hasSignature", HapsigntoolCppHasSignature(path.c_str())},
+                          {"modules", Json::array()}}.dump();
             return true;
         }
         std::vector<hda::AppModule> modules;
@@ -289,7 +291,11 @@ napi_value AppModulesAsync(napi_env env, napi_callback_info info)
             list.push_back(Json{{"name", m.name}, {"moduleType", m.moduleType}, {"path", m.path},
                                 {"deviceTypes", m.deviceTypes}});
         }
-        result = Json{{"isApp", true}, {"modules", list}}.dump();
+        const bool signedPackage = HapsigntoolCppHasSignature(path.c_str()) &&
+            std::all_of(modules.begin(), modules.end(), [](const hda::AppModule &m) {
+                return HapsigntoolCppHasSignature(m.path.c_str());
+            });
+        result = Json{{"isApp", true}, {"hasSignature", signedPackage}, {"modules", list}}.dump();
         return true;
     };
     return Queue(env, job, "coreAppModulesAsync");

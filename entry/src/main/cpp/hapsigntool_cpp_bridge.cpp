@@ -1,4 +1,5 @@
 #include "hapsigntool_cpp_bridge.h"
+#include "hap_signer_block_utils.h"
 
 #include <cstdio>
 #include <cstring>
@@ -85,6 +86,15 @@ std::string SanitizeForOutput(const std::string &text)
     return sanitized;
 }
 } // namespace
+
+bool HapsigntoolCppHasSignature(const char *path)
+{
+    OHOS::SignatureTools::RandomAccessFile file;
+    OHOS::SignatureTools::SignatureInfo info;
+    return path != nullptr && file.Init(path) &&
+        OHOS::SignatureTools::HapSignerBlockUtils::FindHapSignature(file, info) &&
+        info.hapSignatureBlock.GetCapacity() > 0;
+}
 
 int HapsigntoolCppSignApp(const char *keyAlias,
                           const char *keyPwd,

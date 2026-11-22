@@ -52,9 +52,23 @@ export class PreflightService {
 
   /** 逐项检查，每完成一项回调一次 */
   static async run(context: common.UIAbilityContext, hap: PreparedHap, target: InstallTarget,
-    onItem: (item: CheckItem) => void): Promise<void> {
+    onItem: (item: CheckItem) => void, resign: boolean = false): Promise<void> {
     const remote: boolean = target.connectKey.length > 0;
     onItem(PreflightService.checkPackage(hap, remote ? target.apiVersion : deviceInfo.sdkApiVersion));
+    if (hap.hasSignature && !resign) {
+      if (remote) {
+        onItem(await PreflightService.checkConnection(target));
+      } else {
+        onItem(await PreflightService.checkBm());
+        onItem(PreflightService.checkStorage(context));
+      }
+      onItem(PreflightService.item('device', remote ? '设备标识' : '本机设备标识', CheckState.OK,
+        '直接安装无需申请设备 Profile'));
+      onItem(PreflightService.item('account', '华为开发者账号', CheckState.OK, '直接安装无需登录'));
+      onItem(PreflightService.item('signing', '签名配置', CheckState.OK,
+        '检测到已有签名，将直接安装；有效性由设备校验，也可选择重新签名'));
+      return;
+    }
     let device: TargetDevice | undefined;
     if (remote) {
       onItem(await PreflightService.checkConnection(target));
@@ -69,10 +83,14 @@ export class PreflightService {
       onItem(device !== undefined ?
         PreflightService.item('device', '本机设备标识', CheckState.OK, `UDID ${device.udid.substring(0, 12)}…`) :
         PreflightService.item('device', '本机设备标识', CheckState.FAIL,
-          '读不到本机 UDID：请在主窗口「连接设备」中输入本机调试端口连接一次', CheckAction.RETRY));
+          '读不到本机 UDID：请开启无线调试并确认信任，再点击重新检查（端口自动识别）', CheckAction.RETRY));
     }
-    const account: AccountStatus = await AccountService.getInstance().check();
-    onItem(PreflightService.accountItem(account));
+    const account: AccountStatus = await AccountService.getInstance().check(false);
+    const cached: boolean = device !== undefined && SigningService.cachedMaterial(context.filesDir,
+      hap.meta.bundleName, hap.meta.acl, device.udid) !== undefined;
+    onItem(cached ? PreflightService.item('account', '华为开发者账号', CheckState.OK,
+      '本地签名配置有效，无需登录或联网校验') : PreflightService.item('account', '华为开发者账号',
+      CheckState.NOTICE, '需要申请签名配置时才检查登录'));
     onItem(PreflightService.signingItem(context.filesDir, hap, account, device));
   }
 

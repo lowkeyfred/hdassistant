@@ -29,6 +29,7 @@ export class InstallTask {
   readonly uri: string;
   readonly target: InstallTarget;
   @Trace state: TaskState = TaskState.PREPARING;
+  @Trace resign: boolean = false;
   @Trace hap: PreparedHap | undefined = undefined;
   @Trace fileName: string = '';
   @Trace checks: CheckItem[] = [];
@@ -77,6 +78,7 @@ export class InstallerStore {
   @Trace tasks: InstallTask[] = [];
   @Trace selectedId: number = 0;
   @Trace installing: boolean = false;
+  @Trace closing: boolean = false;
   readonly login: LoginController = new LoginController();
 
   private context: common.UIAbilityContext | undefined = undefined;
@@ -130,7 +132,7 @@ export class InstallerStore {
     const hap: PreparedHap = task.hap;
     await PreflightService.run(context, hap, task.target, (item: CheckItem) => {
       task.checks = task.checks.map((old: CheckItem) => old.id === item.id ? item : old);
-    });
+    }, task.resign);
   }
 
   /** 预检里的「登录」：先登录，安装时就不用再等 */
@@ -151,7 +153,7 @@ export class InstallerStore {
 
   async install(task: InstallTask): Promise<void> {
     const context: common.UIAbilityContext | undefined = this.context;
-    if (context === undefined || task.hap === undefined || this.installing || !task.canInstall) {
+    if (context === undefined || task.hap === undefined || this.installing || this.closing || !task.canInstall) {
       return;
     }
     const hap: PreparedHap = task.hap;
@@ -161,6 +163,7 @@ export class InstallerStore {
     task.error = '';
     try {
       await InstallService.install(hap, {
+        resign: task.resign,
         filesDir: context.filesDir,
         target: task.target,
         localTarget: '',
@@ -197,6 +200,35 @@ export class InstallerStore {
     }
   }
 
+  /** 使用 Ability 持有的上下文关闭；失败保留最后一个任务，允许重试。 */
+  async closeTask(task: InstallTask): Promise<string> {
+    if (this.closing || task.state === TaskState.INSTALLING) {
+      return '';
+    }
+    if (!this.tasks.some((item: InstallTask) => item.id === task.id)) {
+      return '';
+    }
+    if (this.tasks.length > 1) {
+      this.remove(task);
+      return '';
+    }
+    const context: common.UIAbilityContext | undefined = this.context;
+    if (context === undefined) {
+      return '无法关闭：安装窗口上下文不可用';
+    }
+    this.closing = true;
+    try {
+      // 不先修改页面条件渲染所依赖的 tasks；清理由 onDestroy 的 dispose 负责。
+      await context.terminateSelf();
+      return '';
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'terminateSelf failed: %{public}s', JSON.stringify(err));
+      return `无法关闭安装窗口，请重试：${(err as Error).message ?? String(err)}`;
+    } finally {
+      this.closing = false;
+    }
+  }
+
   /** 从队列移除（安装中的不能移除）；返回是否已经没有任务 */
   remove(task: InstallTask): boolean {
     if (task.state === TaskState.INSTALLING) {
@@ -228,6 +260,7 @@ export class InstallerStore {
     // 实例是进程级的：下次打开安装器从空队列开始
     this.tasks = [];
     this.selectedId = 0;
+    this.context = undefined;
   }
 
   private async prepare(task: InstallTask): Promise<void> {

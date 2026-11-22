@@ -141,12 +141,16 @@ export class AccountService {
   }
 
   /** 预检用：不弹登录，只判断当前会话能否直接用 / 能否刷新 */
-  async check(): Promise<AccountStatus> {
+  async check(online: boolean = true): Promise<AccountStatus> {
     const saved: DevEcoSession | undefined = this.session;
     if (saved === undefined) {
       return { state: AccountState.LOGIN, nickName: '', jwtExpiresAt: 0, message: '未登录' };
     }
     const jwtExpiresAt: number = AccountService.jwtExpiry(saved.jwtToken);
+    if (!online) {
+      return { state: AccountState.UNKNOWN, nickName: saved.nickName, jwtExpiresAt: jwtExpiresAt,
+        message: '安装需要申请新签名配置时才校验登录' };
+    }
     try {
       await AccountService.agc<Object>(saved, 'listDevices', {});
       return { state: AccountState.VALID, nickName: saved.nickName, jwtExpiresAt: jwtExpiresAt, message: '' };
