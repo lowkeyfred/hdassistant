@@ -1,7 +1,7 @@
 #!/bin/sh
 # 鸿蒙调试助手（HDA）一键安装：
 #
-#   wget -O - "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/install.sh?ref=dist" | sh
+#   wget -O - "https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/install.sh" | sh
 #   sh install.sh [--no-browser] [-v] [local.hap]
 #
 # Downloads the hda CLI (hda-cli-aarch64 + the `hda` entry script) into a temp folder and runs
@@ -10,15 +10,15 @@
 # registered to the account, `hda` reads the wireless-debugging port automatically. The CLI is removed
 # afterwards.
 #
-# Release files live on the `dist` branch; raw.gitcode.com refuses binaries, so they are fetched
-# through the GitCode API (the system toybox wget handles it).
+# Release files live on the `dist` branch on GitHub.
 #
 # Env: HDA_DIST_BASE ({file} is replaced by the file name), HDA_TMPDIR
 set -eu
 
 # 默认值单独放：写在 ${…:-…} 里，{file} 的右括号会提前结束参数展开
-DEFAULT_BASE='https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/{file}?ref=dist'
+DEFAULT_BASE='https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/{file}'
 BASE="${HDA_DIST_BASE:-$DEFAULT_BASE}"
+export HDA_DIST_BASE="$BASE"
 
 die() {
   printf 'hda-install: %s\n' "$*" >&2

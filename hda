@@ -17,6 +17,7 @@
 #
 # Env: HDA_CLI（hda-cli-aarch64 的路径，默认与本脚本同目录）、HDA_TMPDIR、HDA_HDC_TARGET
 set -u
+export HDA_DIST_BASE="${HDA_DIST_BASE:-https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/{file}}"
 
 # 随 HAP 安装时，终端 PATH 里的 /data/service/hnp/bin/hda 是指向 hnp 安装目录的软链接
 SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
