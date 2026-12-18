@@ -29,6 +29,7 @@
 
 namespace Hdc {
 static const int MAX_CONNECT_DEVICE_RETRY_COUNT = 100;
+static const int MAX_REMOTE_CONNECT_RETRY_COUNT = 400;
 #ifdef __OHOS__
 static const int MAX_CONNECTIONS_COUNT = 16;
 static const std::string SYS_PARAM_ENTERPRISE_HDC_DISABLE = "persist.edm.hdc_remote_disable";
@@ -591,10 +592,16 @@ void HdcServerForClient::OrderConnecTargetResult(uv_timer_t *req)
     }
     if (bConnectOK) {
         bExitRepet = thisClass->OnConnectTargetSuccess(hChannel, hdi);
+    } else if (hdi && hdi->connStatus == STATUS_UNAUTH && !hChannel->isCheck) {
+        string msg = "Connect OK (unauthorized)";
+        thisClass->EchoClient(hChannel, MSG_OK, const_cast<char *>(msg.c_str()));
+        bExitRepet = true;
     } else {
         uint16_t *bRetryCount = reinterpret_cast<uint16_t *>(hChannel->bufStd);
         ++(*bRetryCount);
-        if (hChannel->connectLocalDevice && *bRetryCount > MAX_CONNECT_DEVICE_RETRY_COUNT) {
+        const uint16_t maxRetry = hChannel->connectLocalDevice ? MAX_CONNECT_DEVICE_RETRY_COUNT
+                                                               : MAX_REMOTE_CONNECT_RETRY_COUNT;
+        if (*bRetryCount > maxRetry) {
             bExitRepet = true;
         } else {
             bExitRepet = IsDisconnect(hdi, *bRetryCount);

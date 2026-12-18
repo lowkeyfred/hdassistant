@@ -40,6 +40,7 @@ const FULL_SYNC_MS: number = 10 * 60 * 1000;
 /** 每条 shell 处理的应用数：约 60ms 一个，一批约 1.5 秒，期间其他 hdc 命令要排队 */
 const SUMMARY_BATCH: number = 25;
 const STORE_FLUSH_MS: number = 400;
+const CONNECT_TIMEOUT_MS: number = 10000;
 const DOMAIN: number = 0x0000;
 const TAG: string = 'ShellStore';
 
@@ -99,6 +100,7 @@ export class ShellStore {
   /** 本次运行中已从设备刷新过概览的目标（其余显示的是缓存） */
   private overviewFresh: Set<string> = new Set<string>();
   private overviewLoadingId: string = '';
+  private connectSeq: number = 0;
   private pollTimer: number = -1;
   private polling: boolean = false;
   /** 应用列表属于哪台设备，切换设备时据此丢弃旧结果 */
@@ -274,9 +276,16 @@ export class ShellStore {
   }
 
   closeConnectSheet(): void {
-    if (!this.connecting) {
-      this.connectSheetVisible = false;
+    if (this.connecting) {
+      this.cancelConnect();
     }
+    this.connectSheetVisible = false;
+  }
+
+  cancelConnect(): void {
+    this.connectSeq++;
+    this.connecting = false;
+    this.connectError = '';
   }
 
   /** 空输入自动识别本机；也支持手动指定远程 IP:端口。 */
@@ -284,21 +293,35 @@ export class ShellStore {
     if (this.connecting) {
       return;
     }
+    const seq: number = ++this.connectSeq;
     this.connecting = true;
     this.connectError = '';
     try {
       const target: string = input.trim().length === 0 ? await LocalShell.localDebugTarget() :
         ShellStore.normalizeTarget(input);
-      if (target.length === 0) {
-        this.connectError = '请输入有效的「IP:端口」，或留空连接本机';
+      if (seq !== this.connectSeq) {
         return;
       }
-      const state: ConnState = await HdcService.getInstance().connect(target);
+      if (target.length === 0) {
+        this.connectError = '请输入有效的「IP:端口」（端口 1-65535），或留空连接本机';
+        return;
+      }
+      const state: ConnState = await this.withTimeout(
+        HdcService.getInstance().connect(target),
+        CONNECT_TIMEOUT_MS,
+        `连接 ${target} 超时：请确认 IP、端口正确且已开启无线调试`
+      );
+      if (seq !== this.connectSeq) {
+        return;
+      }
       if (state === ConnState.OFFLINE) {
         this.connectError = `无法连接 ${target}：请确认已开启开发者模式与无线调试，且端口正确`;
         return;
       }
       const udid: string = state === ConnState.CONNECTED ? await this.fetchUdid(target) : '';
+      if (seq !== this.connectSeq) {
+        return;
+      }
       const id: string = this.upsertWifi(target, state, udid);
       this.selectDevice(id);
       this.connectSheetVisible = false;
@@ -308,9 +331,13 @@ export class ShellStore {
         await this.loadOverview(id);
       }
     } catch (err) {
-      this.connectError = (err as Error).message ?? String(err);
+      if (seq === this.connectSeq) {
+        this.connectError = (err as Error).message ?? String(err);
+      }
     } finally {
-      this.connecting = false;
+      if (seq === this.connectSeq) {
+        this.connecting = false;
+      }
     }
   }
 
@@ -1221,12 +1248,32 @@ export class ShellStore {
     this.apps = this.apps.map((app: AppInfo) => app.bundleName === detail.bundleName ? detail : app);
   }
 
+  private withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
+    let timer: number = -1;
+    const timeout: Promise<T> = new Promise<T>((_resolve: (value: T) => void, reject: (reason?: Error) => void) => {
+      timer = setTimeout(() => {
+        reject(new Error(message));
+      }, ms);
+    });
+    return Promise.race([task, timeout]).finally(() => {
+      if (timer >= 0) {
+        clearTimeout(timer);
+      }
+    });
+  }
+
   private static normalizeTarget(input: string): string {
     const value: string = input.trim();
     if (/^\d{1,5}$/.test(value)) {
-      return `127.0.0.1:${value}`;
+      const port: number = Number(value);
+      return port >= 1 && port <= 65535 ? `127.0.0.1:${port}` : '';
     }
-    return /^[A-Za-z0-9.\-]+:\d{1,5}$/.test(value) ? value : '';
+    if (!/^[A-Za-z0-9.\-]+:\d{1,5}$/.test(value)) {
+      return '';
+    }
+    const sep: number = value.lastIndexOf(':');
+    const port: number = Number(value.substring(sep + 1));
+    return port >= 1 && port <= 65535 ? value : '';
   }
 
   /** usbUp：USB 连接在线，此时连接目标用 USB；否则用无线（没有无线时仍记 USB 序列号） */

@@ -1,4 +1,4 @@
-import { AppColor, FontSize, Radius, Spacing } from '../common/DesignTokens';
+import { AppColor, FontSize, IconSize, Radius, Spacing } from '../common/DesignTokens';
 import { ShellStore } from '../viewmodel/ShellStore';
 
 /**
@@ -32,6 +32,7 @@ export struct ConnectPane {
           TextInput({ text: this.input, placeholder: '留空连接本机，或输入远程 IP:端口' })
             .layoutWeight(1)
             .height(40)
+            .enabled(!this.store.connecting)
             .enterKeyType(EnterKeyType.Go)
             .onChange((value: string) => {
               this.input = value;
@@ -39,17 +40,37 @@ export struct ConnectPane {
             .onSubmit(() => {
               void this.store.connect(this.input);
             })
-          Button(this.store.connecting ? '连接中…' : (this.input.trim().length === 0 ? '连接本机' : '连接'), { type: ButtonType.Capsule })
-            .height(40)
-            .padding({ left: Spacing.xl, right: Spacing.xl })
-            .enabled(!this.store.connecting)
-            .onClick(() => {
-              void this.store.connect(this.input);
-            })
+          if (this.store.connecting) {
+            Button('取消', { type: ButtonType.Capsule })
+              .height(40)
+              .padding({ left: Spacing.xl, right: Spacing.xl })
+              .backgroundColor(AppColor.tagBg)
+              .fontColor(AppColor.textPrimary)
+              .onClick(() => {
+                this.store.cancelConnect();
+              })
+          } else {
+            Button(this.input.trim().length === 0 ? '连接本机' : '连接', { type: ButtonType.Capsule })
+              .height(40)
+              .padding({ left: Spacing.xl, right: Spacing.xl })
+              .onClick(() => {
+                void this.store.connect(this.input);
+              })
+          }
         }
         .width('100%')
 
-        if (this.store.connectError.length > 0) {
+        if (this.store.connecting) {
+          Row({ space: Spacing.sm }) {
+            LoadingProgress()
+              .width(IconSize.sm)
+              .height(IconSize.sm)
+            Text('正在连接，点击「取消」或关闭窗口可中止…')
+              .fontSize(FontSize.body2)
+              .fontColor(AppColor.textSecondary)
+          }
+          .width('100%')
+        } else if (this.store.connectError.length > 0) {
           Text(this.store.connectError)
             .fontSize(FontSize.body2)
             .fontColor(AppColor.danger)

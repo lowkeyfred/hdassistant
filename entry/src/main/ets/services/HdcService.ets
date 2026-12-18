@@ -167,6 +167,9 @@ export class HdcService {
 
   /** 连接（tconn）后返回该目标的状态 */
   async connect(target: string): Promise<ConnState> {
+    if (!(await this.tcpReachable(target, 2500))) {
+      return ConnState.OFFLINE;
+    }
     await this.ensureServer();
     const output: string = await this.run(`tconn ${target}`);
     hilog.info(DOMAIN, TAG, 'tconn %{public}s: %{public}s', target, output);
@@ -254,6 +257,47 @@ export class HdcService {
     } catch (_) {
       return false;
     } finally {
+      tcp.close().catch(() => {});
+    }
+  }
+
+  /** 快速 TCP 预探测：避免错误/不可达的 IP:端口长时间阻塞 hdc tconn */
+  private async tcpReachable(target: string, timeoutMs: number = 2500): Promise<boolean> {
+    const sep: number = target.lastIndexOf(':');
+    if (sep <= 0 || sep >= target.length - 1) {
+      return false;
+    }
+    const host: string = target.substring(0, sep);
+    const portStr: string = target.substring(sep + 1);
+    if (!/^\d{1,5}$/.test(portStr)) {
+      return false;
+    }
+    const port: number = Number(portStr);
+    if (port < 1 || port > 65535) {
+      return false;
+    }
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+      return true;
+    }
+    const tcp: socket.TCPSocket = socket.constructTCPSocketInstance();
+    let timer: number = -1;
+    try {
+      const connectTask: Promise<boolean> = tcp.connect({
+        address: { address: host, port: port, family: 1 },
+        timeout: timeoutMs
+      }).then(() => true);
+      const timeoutTask: Promise<boolean> = new Promise<boolean>((resolve: (value: boolean) => void) => {
+        timer = setTimeout(() => {
+          resolve(false);
+        }, timeoutMs + 300);
+      });
+      return await Promise.race([connectTask, timeoutTask]);
+    } catch (_) {
+      return false;
+    } finally {
+      if (timer >= 0) {
+        clearTimeout(timer);
+      }
       tcp.close().catch(() => {});
     }
   }

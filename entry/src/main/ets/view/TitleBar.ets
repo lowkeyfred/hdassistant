@@ -116,10 +116,8 @@ export struct TitleBar {
           width: 420,
           title: { title: '连接设备' },
           shouldDismiss: (sheet: SheetDismiss) => {
-            if (!this.store.connecting) {
-              this.store.closeConnectSheet();
-              sheet.dismiss();
-            }
+            this.store.closeConnectSheet();
+            sheet.dismiss();
           }
         })
       }
