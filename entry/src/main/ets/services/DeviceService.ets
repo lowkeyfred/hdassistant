@@ -14,6 +14,7 @@ export interface SavedDevice {
   wifi: string;
   name: string;
   kind: DeviceKind;
+  udid?: string;
 }
 
 interface SavedFile {

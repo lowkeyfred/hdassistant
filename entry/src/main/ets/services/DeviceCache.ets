@@ -1,3 +1,4 @@
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppInfo, DeviceOverview } from '../model/Models';
 import { JsonFile } from '../common/JsonFile';
 
@@ -55,6 +56,20 @@ export class DeviceCache {
 
   static saveOverview(target: string, overview: DeviceOverview): void {
     DeviceCache.write(target, 'overview.json', overview);
+  }
+
+  static remove(target: string): void {
+    if (DeviceCache.root.length === 0 || target.length === 0) {
+      return;
+    }
+    const dir: string = DeviceCache.dir(target);
+    JsonFile.remove(`${dir}/apps.json`);
+    JsonFile.remove(`${dir}/overview.json`);
+    try {
+      fs.rmdirSync(dir);
+    } catch (_) {
+      // 目录不存在或非空时忽略
+    }
   }
 
   private static write(target: string, name: string, value: Object): void {

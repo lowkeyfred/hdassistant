@@ -55,8 +55,14 @@ export struct SidePane {
           if (this.devicesExpanded) {
             Column({ space: Spacing.xs }) {
               ForEach(this.store.devices, (device: DeviceInfo) => {
-                this.deviceRow(device)
-              }, (device: DeviceInfo) => `${device.id}|${device.name}|${device.kind}|${device.state}|${device.target}`)
+                DeviceRow({
+                  store: this.store,
+                  device: device,
+                  onRemove: () => {
+                    void this.confirmRemove(device);
+                  }
+                })
+              }, (device: DeviceInfo) => `${device.id}|${device.name}|${device.kind}|${device.state}|${device.target}|${device.transport}`)
               Column() {
                 this.actionRow($r('sys.symbol.plus'), '连接设备', this.store.connectSheetVisible, () => {
                   this.store.showConnectPage();
@@ -187,55 +193,21 @@ export struct SidePane {
       .padding({ left: Spacing.sm, top: Spacing.md, bottom: Spacing.xs })
   }
 
-  @Builder
-  deviceRow(device: DeviceInfo) {
-    Row({ space: Spacing.sm }) {
-      SymbolGlyph(this.deviceSymbol(device.kind))
-        .fontSize(IconSize.md)
-        .fontColor([AppColor.textPrimary])
-      Column({ space: Spacing.xxs }) {
-        Text(device.name)
-          .fontSize(FontSize.body1)
-          .fontColor(AppColor.textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(device.transport)
-          .fontSize(FontSize.caption)
-          .fontColor(AppColor.textSecondary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+  private async confirmRemove(device: DeviceInfo): Promise<void> {
+    try {
+      const result = await this.getUIContext().getPromptAction().showDialog({
+        title: '删除设备？',
+        message: `将断开并移除 ${device.name}，之后需要重新连接。`,
+        buttons: [
+          { text: '取消', color: AppColor.textSecondary },
+          { text: '删除', color: AppColor.danger }
+        ]
+      });
+      if (result.index === 1) {
+        await this.store.removeDevice(device.id);
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      // 状态不只靠颜色：读屏文本里带上状态名
-      Circle({ width: 8, height: 8 })
-        .fill(this.stateColor(device.state))
-    }
-    .width('100%')
-    .height(PaneWidth.row + Spacing.md)
-    .padding({ left: Spacing.sm, right: Spacing.sm })
-    .borderRadius(Radius.sm)
-    .backgroundColor(this.rowBackground(`device:${device.id}`, device.id === this.store.currentDeviceId))
-    .onHover((hover: boolean) => {
-      this.onRowHover(`device:${device.id}`, hover);
-    })
-    .accessibilityText(`${device.name}，${this.stateText(device.state)}`)
-    .accessibilitySelected(device.id === this.store.currentDeviceId)
-    .onClick(() => {
-      this.store.selectDevice(device.id);
-    })
-    .bindContextMenu(() => {
-      this.deviceMenu(device)
-    }, ResponseType.RightClick)
-  }
-
-  @Builder
-  deviceMenu(device: DeviceInfo) {
-    Menu() {
-      MenuItem({ content: '忘记设备' })
-        .onClick(() => {
-          void this.store.removeDevice(device.id);
-        })
+    } catch (_) {
+      // 对话框被关闭：视为取消
     }
   }
 
@@ -291,6 +263,83 @@ export struct SidePane {
     .onClick(() => {
       action();
     })
+  }
+}
+
+@ComponentV2
+struct DeviceRow {
+  @Param @Require store: ShellStore;
+  @Param @Require device: DeviceInfo;
+  @Event onRemove: () => void = () => {};
+  @Local hovered: boolean = false;
+  @Local deleteHovered: boolean = false;
+
+  build() {
+    Row({ space: Spacing.sm }) {
+      SymbolGlyph(this.deviceSymbol(this.device.kind))
+        .fontSize(IconSize.md)
+        .fontColor([AppColor.textPrimary])
+      Column({ space: Spacing.xxs }) {
+        Text(this.device.name)
+          .fontSize(FontSize.body1)
+          .fontColor(AppColor.textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.device.transport)
+          .fontSize(FontSize.caption)
+          .fontColor(AppColor.textSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      if (this.hovered || this.store.currentDeviceId === this.device.id) {
+        Button({ type: ButtonType.Normal, stateEffect: true }) {
+          SymbolGlyph($r('sys.symbol.trash'))
+            .fontSize(IconSize.sm)
+            .fontColor([this.deleteHovered ? AppColor.danger : AppColor.textTertiary])
+        }
+        .width(24)
+        .height(24)
+        .borderRadius(Radius.xs)
+        .backgroundColor(this.deleteHovered ? AppColor.hover : Color.Transparent)
+        .onHover((hover: boolean) => {
+          this.deleteHovered = hover;
+        })
+        .accessibilityText(`删除 ${this.device.name}`)
+        .onClick(() => {
+          this.onRemove();
+        })
+      }
+      // 状态不只靠颜色：读屏文本里带上状态名
+      Circle({ width: 8, height: 8 })
+        .fill(this.stateColor(this.device.state))
+    }
+    .width('100%')
+    .height(PaneWidth.row + Spacing.md)
+    .padding({ left: Spacing.sm, right: Spacing.sm })
+    .borderRadius(Radius.sm)
+    .backgroundColor(this.device.id === this.store.currentDeviceId ? AppColor.selected :
+      (this.hovered ? AppColor.hover : Color.Transparent))
+    .onHover((hover: boolean) => {
+      this.hovered = hover;
+    })
+    .accessibilityText(`${this.device.name}，${this.stateText(this.device.state)}`)
+    .accessibilitySelected(this.device.id === this.store.currentDeviceId)
+    .onClick(() => {
+      this.store.selectDevice(this.device.id);
+    })
+    .bindContextMenu(this.deviceMenu(), ResponseType.RightClick)
+  }
+
+  @Builder
+  deviceMenu() {
+    Menu() {
+      MenuItem({ content: '删除设备' })
+        .onClick(() => {
+          this.onRemove();
+        })
+    }
   }
 
   private deviceSymbol(kind: DeviceKind): Resource {

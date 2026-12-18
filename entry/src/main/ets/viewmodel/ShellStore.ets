@@ -98,6 +98,7 @@ export class ShellStore {
   private cacheDir: string = '';
   /** 本次运行中已从设备刷新过概览的目标（其余显示的是缓存） */
   private overviewFresh: Set<string> = new Set<string>();
+  private overviewLoadingId: string = '';
   private pollTimer: number = -1;
   private polling: boolean = false;
   /** 应用列表属于哪台设备，切换设备时据此丢弃旧结果 */
@@ -221,9 +222,12 @@ export class ShellStore {
   start(filesDir: string, cacheDir: string): void {
     this.filesDir = filesDir;
     this.cacheDir = cacheDir;
-    this.devices = DeviceService.loadSaved(filesDir).filter((saved: SavedDevice) =>
-      !(saved.id === 'open' && saved.usb === 'open' && saved.wifi.length === 0))
-      .map((saved: SavedDevice): DeviceInfo => {
+    const savedList: SavedDevice[] = DeviceService.loadSaved(filesDir).filter((saved: SavedDevice) =>
+      !(saved.id === 'open' && saved.usb === 'open' && saved.wifi.length === 0));
+    this.devices = savedList.map((saved: SavedDevice): DeviceInfo => {
+      if (saved.udid !== undefined && saved.udid.length > 0) {
+        this.udids.set(saved.id, saved.udid);
+      }
       return ShellStore.deviceOf(saved.id, saved.usb, saved.wifi, saved.name, saved.kind, ConnState.OFFLINE, false);
     });
     // 概览先用缓存，连接后后台刷新
@@ -294,7 +298,8 @@ export class ShellStore {
         this.connectError = `无法连接 ${target}：请确认已开启开发者模式与无线调试，且端口正确`;
         return;
       }
-      const id: string = this.upsertWifi(target, state);
+      const udid: string = state === ConnState.CONNECTED ? await this.fetchUdid(target) : '';
+      const id: string = this.upsertWifi(target, state, udid);
       this.selectDevice(id);
       this.connectSheetVisible = false;
       if (state === ConnState.UNAUTHORIZED) {
@@ -309,22 +314,42 @@ export class ShellStore {
     }
   }
 
-  /** 忘记设备：断开无线连接；USB 仍插着的话，下次轮询会作为新设备重新出现 */
+  /** 删除设备：清理本地状态与缓存并断开无线连接；USB 仍插着的话，下次轮询会作为新设备重新出现 */
   async removeDevice(id: string): Promise<void> {
     const device: DeviceInfo | undefined = this.devices.find((item: DeviceInfo) => item.id === id);
-    this.devices = this.devices.filter((item: DeviceInfo) => item.id !== id);
-    this.udids.delete(id);
-    this.persistDevices();
-    if (this.currentDeviceId === id) {
-      this.currentDeviceId = this.devices.length > 0 ? this.devices[0].id : '';
-    }
-    if (device === undefined || device.wifi.length === 0) {
+    if (device === undefined) {
       return;
     }
-    try {
-      await HdcService.getInstance().disconnect(device.wifi);
-    } catch (_) {
-      // 断开失败不影响「忘记设备」
+    this.devices = this.devices.filter((item: DeviceInfo) => item.id !== id);
+    this.udids.delete(id);
+    this.overviewFresh.delete(id);
+    this.screenUnavailable.delete(id);
+    this.discardPreviewShot(id);
+    if (this.overviews.has(id)) {
+      const nextOverviews: Map<string, DeviceOverview> = new Map<string, DeviceOverview>(this.overviews);
+      nextOverviews.delete(id);
+      this.overviews = nextOverviews;
+    }
+    if (device.usb.length > 0) {
+      this.usbPendingUdid.delete(device.usb);
+      this.lastStates.delete(device.usb);
+    }
+    if (device.wifi.length > 0) {
+      this.lastStates.delete(device.wifi);
+    }
+    DeviceCache.remove(id);
+    this.persistDevices();
+    this.writeTrayState();
+    if (this.currentDeviceId === id) {
+      if (this.devices.length > 0) {
+        this.selectDevice(this.devices[0].id);
+      } else {
+        this.clearCurrentDevice();
+      }
+    }
+    this.toast = `已删除 ${device.name}`;
+    if (device.wifi.length > 0) {
+      await this.disconnectStaleWifi(device.wifi);
     }
   }
 
@@ -363,11 +388,18 @@ export class ShellStore {
       hilog.info(DOMAIN, TAG, 'overview %{public}s skipped: state=%{public}s', id, device?.state ?? 'none');
       return;
     }
+    if (this.overviewLoadingId === id) {
+      return;
+    }
     const target: string = device.target;
+    this.overviewLoadingId = id;
     this.overviewState = LoadState.LOADING;
     this.overviewError = '';
     try {
       const overview: DeviceOverview = await DeviceService.fetchOverview(target);
+      if (!this.devices.some((item: DeviceInfo) => item.id === id)) {
+        return;
+      }
       const next: Map<string, DeviceOverview> = new Map<string, DeviceOverview>(this.overviews);
       next.set(id, overview);
       this.overviews = next;
@@ -384,12 +416,20 @@ export class ShellStore {
         overview.deviceType.length > 0 ? DeviceService.kindOf(overview.deviceType) : item.kind, item.state,
         item.usb.length > 0 && item.target === item.usb) : item);
       this.persistDevices();
-      this.overviewState = LoadState.READY;
+      if (this.currentDeviceId === id) {
+        this.overviewState = LoadState.READY;
+      }
       this.mergeSameDevice(id, overview.udid);
     } catch (err) {
-      this.overviewError = (err as Error).message ?? String(err);
-      hilog.warn(DOMAIN, TAG, 'overview %{public}s failed: %{public}s', id, this.overviewError);
-      this.overviewState = LoadState.ERROR;
+      if (this.devices.some((item: DeviceInfo) => item.id === id) && this.currentDeviceId === id) {
+        this.overviewError = (err as Error).message ?? String(err);
+        hilog.warn(DOMAIN, TAG, 'overview %{public}s failed: %{public}s', id, this.overviewError);
+        this.overviewState = LoadState.ERROR;
+      }
+    } finally {
+      if (this.overviewLoadingId === id) {
+        this.overviewLoadingId = '';
+      }
     }
   }
 
@@ -839,7 +879,16 @@ export class ShellStore {
           continue;
         }
         try {
-          states.set(device.wifi, await hdc.connect(device.wifi));
+          const nextState: ConnState = await hdc.connect(device.wifi);
+          const stillUsingWifi: boolean = this.devices.some((item: DeviceInfo) =>
+            item.id === device.id && item.wifi === device.wifi);
+          if (!stillUsingWifi) {
+            if (nextState !== ConnState.OFFLINE) {
+              void this.disconnectStaleWifi(device.wifi);
+            }
+            continue;
+          }
+          states.set(device.wifi, nextState);
         } catch (err) {
           hilog.warn(DOMAIN, TAG, 'reconnect %{public}s failed: %{public}s', device.wifi, (err as Error).message);
         }
@@ -879,7 +928,11 @@ export class ShellStore {
           ConnState.OFFLINE);
       const updated: DeviceInfo = ShellStore.deviceOf(device.id, device.usb, device.wifi, device.name, device.kind,
         state, usbState === ConnState.CONNECTED);
-      if (updated.state === device.state && updated.target === device.target) {
+      if (updated.state === ConnState.CONNECTED && device.state !== ConnState.CONNECTED) {
+        this.screenUnavailable.delete(device.id);
+      }
+      if (updated.state === device.state && updated.target === device.target &&
+        updated.transport === device.transport) {
         return device;
       }
       changed = true;
@@ -942,36 +995,83 @@ export class ShellStore {
     }
   }
 
-  /** 记下设备的 UDID；同一 UDID 的多条设备合并到列表里靠前的那条（保留它的名称、缓存与 id） */
+  /** 记下设备的 UDID；同一 UDID 的多条设备合并到列表里靠前的那条（保留它的 id，优先保留在线的连接端点与较新的概览） */
   private mergeSameDevice(id: string, udid: string): void {
-    if (udid.length === 0) {
+    if (udid.length === 0 || !this.devices.some((device: DeviceInfo) => device.id === id)) {
       return;
     }
     this.udids.set(id, udid);
     const same: DeviceInfo[] = this.devices.filter((device: DeviceInfo) => this.udids.get(device.id) === udid);
     if (same.length < 2) {
+      this.persistDevices();
       return;
     }
     const keep: DeviceInfo = same[0];
-    let usb: string = keep.usb;
-    let wifi: string = keep.wifi;
+    const usb: string = this.pickEndpoint(same, id, (device: DeviceInfo) => device.usb);
+    const wifi: string = this.pickEndpoint(same, id, (device: DeviceInfo) => device.wifi);
+    const source: DeviceInfo | undefined = same.find((device: DeviceInfo) => device.id === id);
+    const useSourceMeta: boolean = source !== undefined && source.id !== keep.id && this.overviews.has(source.id);
+    const nextName: string = useSourceMeta && source !== undefined && source.name.length > 0 ? source.name : keep.name;
+    const nextKind: DeviceKind = useSourceMeta && source !== undefined ? source.kind : keep.kind;
+
+    const nextOverviews: Map<string, DeviceOverview> = new Map<string, DeviceOverview>(this.overviews);
+    let overviewsChanged: boolean = false;
+    const sourceOverview: DeviceOverview | undefined = source !== undefined ? nextOverviews.get(source.id) : undefined;
+    if (useSourceMeta && sourceOverview !== undefined) {
+      nextOverviews.set(keep.id, sourceOverview);
+      DeviceCache.saveOverview(keep.id, sourceOverview);
+      if (source !== undefined && this.overviewFresh.has(source.id)) {
+        this.overviewFresh.add(keep.id);
+      }
+      overviewsChanged = true;
+    }
+
+    const staleWifis: string[] = [];
+    if (keep.wifi.length > 0 && keep.wifi !== wifi) {
+      staleWifis.push(keep.wifi);
+      this.lastStates.delete(keep.wifi);
+    }
     const removed: Set<string> = new Set<string>();
     same.slice(1).forEach((device: DeviceInfo) => {
-      usb = usb.length > 0 ? usb : device.usb;
-      wifi = wifi.length > 0 ? wifi : device.wifi;
+      if (device.wifi.length > 0 && device.wifi !== wifi && !staleWifis.includes(device.wifi)) {
+        staleWifis.push(device.wifi);
+        this.lastStates.delete(device.wifi);
+      }
+      if (!this.previewShots.has(keep.id)) {
+        const shot: Screenshot | undefined = this.previewShots.get(device.id);
+        if (shot !== undefined) {
+          shot.target = keep.id;
+          this.previewShots.set(keep.id, shot);
+          this.previewShots.delete(device.id);
+        }
+      }
+      this.discardPreviewShot(device.id);
+      this.overviewFresh.delete(device.id);
+      this.screenUnavailable.delete(device.id);
+      if (nextOverviews.delete(device.id)) {
+        overviewsChanged = true;
+      }
       removed.add(device.id);
       this.udids.delete(device.id);
+      DeviceCache.remove(device.id);
     });
+    if (overviewsChanged) {
+      this.overviews = nextOverviews;
+    }
     hilog.info(DOMAIN, TAG, 'merged %{public}d connection(s) into %{public}s', removed.size, keep.id);
     this.devices = this.devices
       .filter((device: DeviceInfo) => !removed.has(device.id))
       .map((device: DeviceInfo) => device.id === keep.id ?
-        ShellStore.deviceOf(keep.id, usb, wifi, keep.name, keep.kind, keep.state, false) : device);
+        ShellStore.deviceOf(keep.id, usb, wifi, nextName, nextKind, keep.state, false) : device);
     this.applyStates();
     this.persistDevices();
+    this.writeTrayState();
     if (removed.has(this.currentDeviceId)) {
       this.selectDevice(keep.id);
     }
+    staleWifis.forEach((oldWifi: string) => {
+      void this.disconnectStaleWifi(oldWifi);
+    });
   }
 
   /** 给托盘面板（扩展进程）和安装器的共享状态 */
@@ -998,18 +1098,93 @@ export class ShellStore {
     });
   }
 
-  /** 手动连接的无线 / 本机目标：已在某台设备上就沿用，否则新建；返回设备 id */
-  private upsertWifi(target: string, state: ConnState): string {
+  /** 手动连接的无线 / 本机目标：已在某台设备上（同地址或同 UDID）就沿用并更新无线地址，否则新建；返回设备 id */
+  private upsertWifi(target: string, state: ConnState, udid: string = ''): string {
     this.lastStates.set(target, state);
-    const existing: DeviceInfo | undefined = this.devices.find((device: DeviceInfo) => device.wifi === target);
+    let existing: DeviceInfo | undefined = this.devices.find((device: DeviceInfo) => device.wifi === target);
+    if (existing === undefined && udid.length > 0) {
+      existing = this.devices.find((device: DeviceInfo) => this.udids.get(device.id) === udid);
+    }
     if (existing === undefined) {
       const local: boolean = target.startsWith('127.0.0.1:');
       this.devices = this.devices.concat([ShellStore.deviceOf(target, '', target, local ? '本机' : target,
         local ? DeviceKind.PC : DeviceKind.PHONE, state, false)]);
+      if (udid.length > 0) {
+        this.udids.set(target, udid);
+      }
+    } else {
+      if (udid.length > 0) {
+        this.udids.set(existing.id, udid);
+      }
+      if (existing.wifi !== target) {
+        const oldWifi: string = existing.wifi;
+        const ownerId: string = existing.id;
+        this.devices = this.devices.map((device: DeviceInfo) => device.id === ownerId ?
+          ShellStore.deviceOf(device.id, device.usb, target, device.name, device.kind, device.state,
+            device.usb.length > 0 && device.target === device.usb) : device);
+        if (oldWifi.length > 0) {
+          this.lastStates.delete(oldWifi);
+          void this.disconnectStaleWifi(oldWifi);
+        }
+      }
     }
     this.applyStates();
     this.persistDevices();
+    this.writeTrayState();
     return existing?.id ?? target;
+  }
+
+  private pickEndpoint(same: DeviceInfo[], preferredId: string, getter: (device: DeviceInfo) => string): string {
+    let best: string = '';
+    let bestScore: number = -1;
+    for (const device of same) {
+      const endpoint: string = getter(device);
+      if (endpoint.length === 0) {
+        continue;
+      }
+      const state: ConnState = this.lastStates.get(endpoint) ?? ConnState.OFFLINE;
+      let score: number = state === ConnState.CONNECTED ? 4 : (state === ConnState.UNAUTHORIZED ? 2 : 0);
+      if (device.id === preferredId) {
+        score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = endpoint;
+      }
+    }
+    return best;
+  }
+
+  private async disconnectStaleWifi(target: string): Promise<void> {
+    try {
+      await HdcService.getInstance().disconnect(target);
+    } catch (_) {
+      // 断开失败不影响设备列表更新
+    }
+  }
+
+  private clearCurrentDevice(): void {
+    this.currentDeviceId = '';
+    this.currentBundle = '';
+    this.query = '';
+    this.apps = [];
+    this.appsState = LoadState.IDLE;
+    this.appsTarget = '';
+    this.appsSyncToken++;
+    this.appsSyncing = '';
+    this.overviewState = LoadState.IDLE;
+    this.overviewError = '';
+    this.logs.stop();
+  }
+
+  private discardPreviewShot(id: string): void {
+    const shot: Screenshot | undefined = this.previewShots.get(id);
+    if (shot !== undefined) {
+      this.previewShots.delete(id);
+      if (!this.screenshots.some((item: Screenshot) => item.path === shot.path)) {
+        JsonFile.remove(shot.path);
+      }
+    }
   }
 
   private persistDevices(): void {
@@ -1017,7 +1192,14 @@ export class ShellStore {
       return;
     }
     DeviceService.save(this.filesDir, this.devices.map((device: DeviceInfo): SavedDevice => {
-      return { id: device.id, usb: device.usb, wifi: device.wifi, name: device.name, kind: device.kind };
+      return {
+        id: device.id,
+        usb: device.usb,
+        wifi: device.wifi,
+        name: device.name,
+        kind: device.kind,
+        udid: this.udids.get(device.id) ?? ''
+      };
     }));
   }
 

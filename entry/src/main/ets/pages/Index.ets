@@ -323,7 +323,7 @@ struct Index {
           .layoutWeight(1)
           .key(`files-${this.store.currentDeviceId}`)
       } else {
-        SectionPlaceholder({ store: this.store })
+        SectionPlaceholder({ store: this.store, sidebarOpen: this.sidebarOpen })
           .layoutWeight(1)
       }
     }
@@ -377,7 +377,7 @@ struct Index {
     } else if (this.store.currentDeviceId.length === 0) {
       this.noDevice()
     } else if (!this.store.availableFor(section)) {
-      SectionPlaceholder({ store: this.store })
+      SectionPlaceholder({ store: this.store, sidebarOpen: this.sidebarOpen })
     } else if (section === Feature.OVERVIEW) {
       OverviewPane({ store: this.store })
     } else if (section === Feature.APPS) {

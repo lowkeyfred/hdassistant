@@ -1,6 +1,6 @@
 // hda CLI: sign a HAP with a throw-away DevEco debug certificate, then either install it through
 // hdc (--target) or leave it for the terminal's bm (--keep-signed; the scripts/hda entry does that).
-// `self-install` downloads the HDA HAP from the GitCode dist branch first.
+// `self-install` downloads the HDA HAP from the GitHub dist branch first.
 //
 // bm only works when started straight from the terminal's shell: started by this self-signed
 // binary (or any other self-signed process) it fails with "failed to execute your command".
@@ -38,8 +38,8 @@
 #define HDA_CLI_VERSION "0.1.0"
 #endif
 #ifndef HDA_DIST_BASE
-// {file} 换成文件名；没有 {file} 时按目录拼接。raw.gitcode.com 不提供二进制文件，用 API 地址
-#define HDA_DIST_BASE "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/{file}?ref=dist"
+// {file} 换成文件名；没有 {file} 时按目录拼接
+#define HDA_DIST_BASE "https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/{file}"
 #endif
 
 namespace {
@@ -83,7 +83,7 @@ void PrintUsage()
 {
     printf("hda %s\n\n"
            "用法:\n"
-           "  hda self-install [hap|url] [选项] 安装鸿蒙调试助手 (默认从 GitCode 下载)\n"
+           "  hda self-install [hap|url] [选项] 安装鸿蒙调试助手 (默认从 GitHub 下载)\n"
            "  hda install <hap|url> [选项]     签名并安装任意 HAP\n"
            "  hda certs [--delete <id|debug>] 列出 / 删除开发者账号的云端证书（调试证书有数量上限）\n"
            "  hda profile --profile <path.p7b> --bundle-name <包名> [--cert-id <id>] [--udid <udid>]\n"

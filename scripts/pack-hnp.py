@@ -45,7 +45,7 @@ def build_hnp(cli, script, version):
     with zipfile.ZipFile(buf, 'w') as zf:
         add(zf, root, b'', 0o42771)
         add(zf, root + 'bin/', b'', 0o42771)
-        add(zf, root + 'bin/hda', open(script, 'rb').read(), 0o100755)
+        add(zf, root + 'bin/hda', open(script, 'rb').read().replace(b'\r\n', b'\n'), 0o100755)
         add(zf, root + 'bin/hda-cli-aarch64', open(cli, 'rb').read(), 0o100755)
         add(zf, root + 'hnp.json', json.dumps(config, indent=2).encode(), 0o100644)
     return buf.getvalue()

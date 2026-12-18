@@ -473,9 +473,9 @@ struct OverviewBody {
     }
     items.push({ symbol: $r('sys.symbol.doc_text'), title: '日志', danger: false,
       action: () => this.store.selectSection(Feature.LOGS) });
-    items.push({ symbol: $r('sys.symbol.trash'), title: '忘记设备', danger: true,
+    items.push({ symbol: $r('sys.symbol.trash'), title: '删除设备', danger: true,
       action: () => {
-        void this.confirm('忘记这台设备？', `将断开并移除 ${device.name}，之后需要重新连接。`, '忘记', () => {
+        void this.confirm('删除这台设备？', `将断开并移除 ${device.name}，之后需要重新连接。`, '删除', () => {
           void this.store.removeDevice(device.id);
         });
       } });

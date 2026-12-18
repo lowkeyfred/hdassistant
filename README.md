@@ -22,7 +22,7 @@
 在电脑的终端里运行：
 
 ```sh
-wget -O - "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/install.sh?ref=dist" | sh
+wget -O - "https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/install.sh" | sh
 ```
 
 脚本会下载命令行工具 `hda`，登录华为开发者账号（自动打开浏览器），用一次性调试证书为鸿蒙调试助手签名，再用系统的 `bm` 安装；临时证书与工具在结束后删除。
@@ -37,8 +37,8 @@ wget -O - "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/install.
 
 ```sh
 mkdir -p ~/hda && cd ~/hda
-wget -O hda "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/hda?ref=dist"
-wget -O hda-cli-aarch64 "https://api.gitcode.com/api/v5/repos/autoend/hdassistant/raw/hda-cli-aarch64?ref=dist"
+wget -O hda "https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/hda"
+wget -O hda-cli-aarch64 "https://raw.githubusercontent.com/lowkeyfred/hdassistant/dist/hda-cli-aarch64"
 chmod 755 hda hda-cli-aarch64
 ```
 
